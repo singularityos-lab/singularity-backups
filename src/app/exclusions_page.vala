@@ -1,4 +1,4 @@
-using Gtk;
+using Sit;
 using Singularity.Widgets;
 
 namespace Singularity.Backups {
@@ -124,7 +124,7 @@ namespace Singularity.Backups {
             dialog.title = _("Choose a Folder to Exclude");
             dialog.initial_folder = File.new_for_path (Environment.get_home_dir ());
             try {
-                var folder = yield dialog.select_folder ((Gtk.Window) get_root (), null);
+                var folder = yield dialog.select_folder ((Sit.Window) get_root (), null);
                 string rel = home_relative (folder);
                 if (rel.has_prefix ("\x01") || rel == "") {
                     var root = get_root () as Singularity.Widgets.Window;

@@ -1,4 +1,4 @@
-using Gtk;
+using Sit;
 using Singularity.Widgets;
 
 namespace Singularity.Backups {
@@ -402,7 +402,7 @@ namespace Singularity.Backups {
         private void show_warnings () {
             var dialog = new ConfirmDialog.message (app, _("Warnings of the Latest Backup"), "dev.sinty.backups",
                 _("These items were skipped. Everything else was backed up."));
-            dialog.transient_for = (Gtk.Window) get_root ();
+            dialog.transient_for = (Sit.Window) get_root ();
             dialog.modal = true;
             var list = new Box (Orientation.VERTICAL, 6);
             int shown = 0;

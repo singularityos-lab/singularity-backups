@@ -1,4 +1,4 @@
-using Gtk;
+using Sit;
 using Singularity.Widgets;
 
 namespace Singularity.Backups {
@@ -647,7 +647,7 @@ namespace Singularity.Backups {
                         var dialog = new ConfirmDialog (app, _("Keep Backups on “%s”?").printf (name), health.icon_name (),
                             "%s\n\n%s".printf (health.explain (), _("Backups on this disk may be lost when you need them. Another disk is safer.")),
                             _("Use Anyway"), ConfirmDialog.ActionStyle.DESTRUCTIVE);
-                        dialog.transient_for = (Gtk.Window) get_root ();
+                        dialog.transient_for = (Sit.Window) get_root ();
                         dialog.response.connect ((answer) => {
                             if (answer == ConfirmDialog.Response.PRIMARY) choose_destination (id, name, encrypted, locked);
                         });
@@ -702,7 +702,7 @@ namespace Singularity.Backups {
             dialog.title = kind == "network" ? _("Choose the Network Share") : _("Choose a Backup Folder");
             dialog.modal = true;
             try {
-                var folder = yield dialog.select_folder ((Gtk.Window) get_root (), null);
+                var folder = yield dialog.select_folder ((Sit.Window) get_root (), null);
                 target = folder.get_path ();
                 target_name = folder.get_basename ();
                 target_encrypted = false;
@@ -718,7 +718,7 @@ namespace Singularity.Backups {
             var dialog = new ConfirmDialog (app, _("Erase “%s”?").printf (name), "drive-harddisk-usb",
                 _("Everything on the disk is deleted, and it is prepared to hold backups. This cannot be undone."),
                 _("Erase"), ConfirmDialog.ActionStyle.DESTRUCTIVE);
-            dialog.transient_for = (Gtk.Window) get_root ();
+            dialog.transient_for = (Sit.Window) get_root ();
             var encrypt = new CheckButton.with_label (_("Protect the disk with a passphrase"));
             var pass = new PasswordEntry ();
             pass.show_peek_icon = true;

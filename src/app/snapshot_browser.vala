@@ -1,4 +1,4 @@
-using Gtk;
+using Sit;
 using Singularity.Widgets;
 
 namespace Singularity.Backups {
@@ -15,8 +15,8 @@ namespace Singularity.Backups {
         public signal void selection_changed ();
 
         private GLib.ListStore store = new GLib.ListStore (typeof (EntryItem));
-        private Gtk.FilterListModel filtered;
-        private Gtk.MultiSelection selection;
+        private Sit.FilterListModel filtered;
+        private Sit.MultiSelection selection;
         private ListView list;
         private Stack body;
         private StatusPage empty;
@@ -81,12 +81,12 @@ namespace Singularity.Backups {
                 var e = (EntryItem) o;
                 return !changes_only || e.change != "none";
             });
-            filtered = new Gtk.FilterListModel (store, filter);
+            filtered = new Sit.FilterListModel (store, filter);
             notify["changes-only"].connect (() => {
                 filter.changed (FilterChange.DIFFERENT);
                 sync_empty ();
             });
-            selection = new Gtk.MultiSelection (filtered);
+            selection = new Sit.MultiSelection (filtered);
             selection.selection_changed.connect (() => selection_changed ());
 
             var factory = new SignalListItemFactory ();

@@ -1,4 +1,4 @@
-using Gtk;
+using Sit;
 
 namespace Singularity.Backups {
 
@@ -22,7 +22,7 @@ namespace Singularity.Backups {
             set {
                 _selected = value;
                 queue_draw ();
-                update_property (Gtk.AccessibleProperty.VALUE_TEXT, items.size > value && value >= 0 ? items[value].title () : "", -1);
+                update_property (Sit.AccessibleProperty.VALUE_TEXT, items.size > value && value >= 0 ? items[value].title () : "", -1);
             }
         }
 

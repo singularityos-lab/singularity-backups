@@ -2,10 +2,10 @@ namespace Singularity.Backups {
 
     public class Style : Object {
         public static void install () {
-            var provider = new Gtk.CssProvider ();
+            var provider = new Sit.CssProvider ();
             provider.load_from_string (CSS);
-            Gtk.StyleContext.add_provider_for_display (Gdk.Display.get_default (), provider,
-                                                      Gtk.STYLE_PROVIDER_PRIORITY_USER + 2);
+            Sit.StyleContext.add_provider_for_display (Gdk.Display.get_default (), provider,
+                                                      Sit.STYLE_PROVIDER_PRIORITY_USER + 2);
         }
 
         private const string CSS = """

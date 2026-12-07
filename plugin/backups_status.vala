@@ -1,4 +1,4 @@
-using Gtk;
+using Sit;
 using Singularity;
 using Singularity.Backups;
 
@@ -119,7 +119,7 @@ namespace BackupsStatus {
             daemon = null;
         }
 
-        public Gtk.Widget? get_settings_widget () {
+        public Sit.Widget? get_settings_widget () {
             return null;
         }
 
@@ -209,7 +209,7 @@ namespace BackupsStatus {
             }
         }
 
-        private Gtk.Widget build_detail () {
+        private Sit.Widget build_detail () {
             var box = new Box (Orientation.VERTICAL, 12);
             box.margin_top = 12;
             box.margin_bottom = 12;

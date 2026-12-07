@@ -83,7 +83,7 @@ executable('backups-perf',
 )
 
 
-gtk_dep = dependency('gtk4')
+gtk_dep = dependency('sit-1')
 m_dep = meson.get_compiler('c').find_library('m', required: false)
 executable('singularity-backups-daemon',
   [
