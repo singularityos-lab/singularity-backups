@@ -1,6 +1,6 @@
 [Desktop Entry]
 Name=Backups
-Comment=Automatic backups of your files, with a way back to any moment
+Comment=Automatic, versioned backups of your files
 Exec=singularity-backups
 Icon=dev.sinty.backups
 Terminal=false
