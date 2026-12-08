@@ -156,7 +156,7 @@ namespace Singularity.Backups {
             try {
                 dir = Dir.open (snapshots_dir);
             } catch (FileError e) {
-                throw new BackupError.UNAVAILABLE (_("The backups at %s cannot be read"), root);
+                throw new BackupError.UNAVAILABLE (_("Can't read the backups at %s"), root);
             }
             string? name;
             while ((name = dir.read_name ()) != null) {

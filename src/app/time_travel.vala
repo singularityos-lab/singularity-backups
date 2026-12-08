@@ -788,7 +788,7 @@ namespace Singularity.Backups {
             var item = items[selected];
             if (item.live) return;
             var dialog = new ConfirmDialog (app, _("Restore Everything?"), "dev.sinty.backups",
-                _("Every file in your home folder is put back as it was on %s. Files you created later are kept.").printf (item.title ()),
+                _("Restores every home file to %s. Newer files stay.").printf (item.title ()),
                 _("Restore Everything"), ConfirmDialog.ActionStyle.DESTRUCTIVE);
             dialog.transient_for = window;
             dialog.modal = true;

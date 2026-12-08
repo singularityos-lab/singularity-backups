@@ -368,7 +368,7 @@ namespace Singularity.Backups {
                 if (node != null && node.get_node_type () == Json.NodeType.OBJECT) {
                     foreach (string f in strings (node.get_object (), "failed")) failed += f;
                 }
-                if (failed.length > 0) throw new BackupError.FAILED (_("%s: some items could not be restored: %s"), title, string.joinv (", ", failed));
+                if (failed.length > 0) throw new BackupError.FAILED (_("%s: couldn't restore some items: %s"), title, string.joinv (", ", failed));
             } finally {
                 LocalBackend.remove_tree (work);
             }

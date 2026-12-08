@@ -100,7 +100,7 @@ namespace Singularity.Backups {
 
             crypt_group = new PreferencesGroup (_("Encryption"));
             encrypt_row = new SwitchRow (_("Encrypt Backups"),
-                _("Files are encrypted on this computer before they are uploaded; the account only stores unreadable data"),
+                _("Encrypted on this computer before upload"),
                 app.settings.get_boolean ("encrypt-remote"));
             encrypt_row.icon_name = "channel-secure-symbolic";
             encrypt_row.switch_btn.notify["active"].connect (() => sync_encryption ());
@@ -111,7 +111,7 @@ namespace Singularity.Backups {
             again_row = new PasswordRow (_("Repeat Passphrase"));
             again_row.entry_changed.connect (() => update_commit ());
             crypt_group.add_row (again_row);
-            crypt_warning = new Banner (_("Nobody can recover a forgotten passphrase, not even with access to the account. Write it down and keep it somewhere safe; you need it to restore on a new computer."), BannerStyle.WARNING);
+            crypt_warning = new Banner (_("A forgotten passphrase cannot be recovered. It is required to restore on a new computer."), BannerStyle.WARNING);
             crypt_group.visible = false;
             content.append (crypt_group);
             content.append (crypt_warning);
@@ -206,7 +206,7 @@ namespace Singularity.Backups {
                     break;
                 case "cloud":
                     heading.label = _("Choose an Online Account");
-                    intro.label = _("Accounts with Files switched on in Settings, Online Accounts appear here. Unchanged files are uploaded only once, and an interrupted upload continues where it stopped.");
+                    intro.label = _("Accounts with Files on in Settings, Online Accounts. Unchanged files upload once; interrupted uploads resume.");
                     dest_group.title = _("Online Accounts");
                     break;
                 case "remote":
@@ -284,7 +284,7 @@ namespace Singularity.Backups {
                 crypt_warning.visible = false;
             } else {
                 encrypt_row.sensitive = true;
-                encrypt_row.subtitle = _("Files are encrypted on this computer before they are uploaded; the account only stores unreadable data");
+                encrypt_row.subtitle = _("Encrypted on this computer before upload");
                 secret_row.title = _("Passphrase");
                 secret_row.visible = encrypt_row.active;
                 again_row.visible = encrypt_row.active;
@@ -515,7 +515,7 @@ namespace Singularity.Backups {
                 if (kind == "disk") {
                     empty.icon_name = "drive-harddisk-usb";
                     empty.title = _("No Disks Found");
-                    empty.description = _("Connect an external disk. It shows up here as soon as it is ready.");
+                    empty.description = _("No external disk.");
                 } else if (kind == "cloud") {
                     empty.icon_name = "folder-cloud";
                     empty.title = _("No Online Accounts With Files");
@@ -523,7 +523,7 @@ namespace Singularity.Backups {
                 } else if (kind == "remote") {
                     empty.icon_name = "application-x-addon";
                     empty.title = _("No Services Available");
-                    empty.description = _("The installed backup plugins have nothing to offer right now.");
+                    empty.description = _("No locations from backup plugins.");
                 } else {
                     empty.icon_name = "folder-remote";
                     empty.title = _("No Network Shares Connected");
@@ -716,7 +716,7 @@ namespace Singularity.Backups {
 
         private void confirm_erase (string object_path, string name) {
             var dialog = new ConfirmDialog (app, _("Erase “%s”?").printf (name), "drive-harddisk-usb",
-                _("Everything on the disk is deleted, and it is prepared to hold backups. This cannot be undone."),
+                _("Permanently erases the disk for backups."),
                 _("Erase"), ConfirmDialog.ActionStyle.DESTRUCTIVE);
             dialog.transient_for = (Sit.Window) get_root ();
             var encrypt = new CheckButton.with_label (_("Protect the disk with a passphrase"));
@@ -727,7 +727,7 @@ namespace Singularity.Backups {
             again.placeholder_text = _("Repeat Passphrase");
             pass.visible = false;
             again.visible = false;
-            var hint = new Label (_("Without the passphrase nobody can read the backups, including you."));
+            var hint = new Label (_("Without the passphrase, the backups are unreadable."));
             hint.add_css_class ("dim-label");
             hint.add_css_class ("caption");
             hint.wrap = true;
@@ -774,7 +774,7 @@ namespace Singularity.Backups {
                 finished ();
                 var root = get_root () as Singularity.Widgets.Window;
                 if (root != null && get_bool (result, "created") && get_bool (result, "encrypted")) {
-                    root.add_toast (new Toast (_("Backups are encrypted. Keep the passphrase safe: it cannot be recovered.")));
+                    root.add_toast (new Toast (_("Backups are encrypted. The passphrase cannot be recovered.")));
                 }
             } catch (Error e) {
                 problem.title = error_text (e);

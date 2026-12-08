@@ -430,7 +430,7 @@ namespace Singularity.Backups {
                 yield;
             }
             var table = iface (whole, IFACE_PARTITION_TABLE);
-            if (table == null) throw new BackupError.FAILED (_("The disk could not be prepared"));
+            if (table == null) throw new BackupError.FAILED (_("Couldn't prepare the disk"));
             var opts = new VariantBuilder (new VariantType ("a{sv}"));
             opts.add ("{sv}", "label", new Variant.string (label));
             if (passphrase != null && passphrase != "") {
@@ -449,7 +449,7 @@ namespace Singularity.Backups {
                 Timeout.add (100, prepare_disk.callback);
                 yield;
             }
-            throw new BackupError.FAILED (_("The disk could not be prepared"));
+            throw new BackupError.FAILED (_("Couldn't prepare the disk"));
         }
     }
 }

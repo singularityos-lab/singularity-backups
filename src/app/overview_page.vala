@@ -267,9 +267,9 @@ namespace Singularity.Backups {
             error_banner.title = d.last_error;
             waiting_banner.visible = state == "waiting" || state == "paused";
             if (state == "paused") {
-                waiting_banner.title = _("The battery is below %d%%. Backups continue when the computer is plugged in.").printf (app.settings.get_int ("battery-threshold"));
+                waiting_banner.title = _("Battery below %d%%. Backups resume on power.").printf (app.settings.get_int ("battery-threshold"));
             } else {
-                waiting_banner.title = _("Waiting for “%s”. The backup starts as soon as it is available.").printf (d.destination_name);
+                waiting_banner.title = _("Waiting for “%s”.").printf (d.destination_name);
             }
             follow_daemon (running);
             ring.fraction = running || state == "paused" ? d.fraction : 1.0;
@@ -401,7 +401,7 @@ namespace Singularity.Backups {
 
         private void show_warnings () {
             var dialog = new ConfirmDialog.message (app, _("Warnings of the Latest Backup"), "dev.sinty.backups",
-                _("These items were skipped. Everything else was backed up."));
+                _("Skipped items. Everything else is backed up."));
             dialog.transient_for = (Sit.Window) get_root ();
             dialog.modal = true;
             var list = new Box (Orientation.VERTICAL, 6);

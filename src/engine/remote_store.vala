@@ -154,7 +154,7 @@ namespace Singularity.Backups {
             string message = o.get_string_member_with_default ("message", "");
             switch (code) {
                 case "offline":
-                    return new BackupError.UNAVAILABLE (message != "" ? message : _("The destination cannot be reached"));
+                    return new BackupError.UNAVAILABLE (message != "" ? message : _("Can't reach the destination"));
                 case "not-found":
                     return new BackupError.NOT_FOUND (message != "" ? message : _("Not found"));
                 case "no-space":

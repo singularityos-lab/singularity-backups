@@ -60,7 +60,7 @@ namespace Singularity.Backups {
             unavailable_page = new StatusPage ();
             unavailable_page.icon_name = "dev.sinty.backups";
             unavailable_page.title = _("Backups Cannot Start");
-            unavailable_page.description = _("The backup service is not installed or did not respond. Reinstall Backups or ask the person who manages this computer.");
+            unavailable_page.description = _("Backup service missing or not responding. Reinstall Backups or contact the administrator.");
             stack.add_named (unavailable_page, "unavailable");
 
             set_content (stack);
@@ -103,7 +103,7 @@ namespace Singularity.Backups {
             var wp = new WelcomePage ();
             wp.app_icon_name = "dev.sinty.backups";
             wp.title = _("Backups");
-            wp.subtitle = _("Keep automatic copies of your files, then go back in time to recover anything you lose or change by mistake");
+            wp.subtitle = _("Automatic backups, restorable from any point in time");
             wp.add_action ("drive-harddisk-usb", _("Back Up to a Disk"),
                 _("An external drive that you connect from time to time"), () => start_setup ("disk"));
             wp.add_action ("folder", _("Back Up to a Folder"),

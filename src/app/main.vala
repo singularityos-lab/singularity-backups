@@ -17,7 +17,7 @@ namespace Singularity.Backups {
             about_name = _("Backups");
             about_icon = "dev.sinty.backups";
             about_version = Config.VERSION;
-            about_description = _("Automatic backups of your files, with a way back to any moment");
+            about_description = _("Automatic, versioned backups of your files");
         }
 
         protected override void startup () {

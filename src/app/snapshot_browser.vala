@@ -278,7 +278,7 @@ namespace Singularity.Backups {
                 }
             } catch (Error e) {
                 problem_title = item.live ? _("Not in Your Home Now") : _("Not in This Backup");
-                problem_text = item.live ? _("This folder does not exist anymore. Go back in time to find it.")
+                problem_text = item.live ? _("Folder deleted. Pick an earlier backup.")
                                          : _("This folder was not backed up at this time.");
             }
             if (gen != generation) return;

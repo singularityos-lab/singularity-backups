@@ -74,7 +74,7 @@ namespace Singularity.Backups {
                 empty.compact = true;
                 empty.icon_name = "user-home";
                 empty.title = _("Everything Is Backed Up");
-                empty.description = _("Your whole home folder is copied, caches included.");
+                empty.description = _("The whole home folder, caches included.");
                 var holder = new ListBoxRow ();
                 holder.activatable = false;
                 holder.selectable = false;
