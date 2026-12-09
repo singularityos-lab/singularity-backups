@@ -13,7 +13,7 @@ namespace Singularity.Backups {
         private int _selected = 0;
         private double _position = 0;
         private double hover_y = -1;
-        private Gdk.RGBA accent;
+        private Sit.RGBA accent;
 
         public signal void activated (int index);
 
@@ -70,11 +70,11 @@ namespace Singularity.Backups {
             add_controller (drag);
             var keys = new EventControllerKey ();
             keys.key_pressed.connect ((keyval, code, state) => {
-                if (keyval == Gdk.Key.Up) {
+                if (keyval == Sit.Key.Up) {
                     if (_selected + 1 < items.size) activated (_selected + 1);
                     return true;
                 }
-                if (keyval == Gdk.Key.Down) {
+                if (keyval == Sit.Key.Down) {
                     if (_selected > 0) activated (_selected - 1);
                     return true;
                 }
@@ -88,7 +88,7 @@ namespace Singularity.Backups {
             queue_draw ();
         }
 
-        public void set_accent (Gdk.RGBA color) {
+        public void set_accent (Sit.RGBA color) {
             accent = color;
             queue_draw ();
         }
@@ -126,7 +126,7 @@ namespace Singularity.Backups {
             return (int) Math.round (i).clamp (0, items.size - 1);
         }
 
-        private void label_at (Snapshot snap, string text, double right, double y, Gdk.RGBA color, bool bold) {
+        private void label_at (Snapshot snap, string text, double right, double y, Sit.RGBA color, bool bold) {
             var layout = create_pango_layout (text);
             var desc = get_pango_context ().get_font_description ().copy ();
             if (bold) desc.set_weight (Pango.Weight.BOLD);
@@ -146,10 +146,10 @@ namespace Singularity.Backups {
             if (items.size == 0) return;
             double w = get_width ();
             double line_x = w - LINE_INSET;
-            Gdk.RGBA faint = { 1, 1, 1, 0.22f };
-            Gdk.RGBA tick = { 1, 1, 1, 0.55f };
-            Gdk.RGBA text = { 1, 1, 1, 0.92f };
-            Gdk.RGBA dim_text = { 1, 1, 1, 0.6f };
+            Sit.RGBA faint = { 1, 1, 1, 0.22f };
+            Sit.RGBA tick = { 1, 1, 1, 0.55f };
+            Sit.RGBA text = { 1, 1, 1, 0.92f };
+            Sit.RGBA dim_text = { 1, 1, 1, 0.6f };
 
             var rail = Graphene.Rect ();
             rail.init ((float) line_x - 1, (float) (y_for (items.size - 1) - 6), 2, (float) (y_for (0) - y_for (items.size - 1) + 12));
@@ -165,13 +165,13 @@ namespace Singularity.Backups {
                 double thickness = sp < 6 ? 1.5 : 2;
                 var r = Graphene.Rect ();
                 r.init ((float) (line_x - len), (float) (y - thickness / 2), (float) len, (float) thickness);
-                Gdk.RGBA c = tick;
+                Sit.RGBA c = tick;
                 c.alpha = (float) (0.45 + 0.5 * magnify);
                 snap.append_color (c, r);
                 if (items[i].has_version) {
                     var dot = Graphene.Rect ();
                     dot.init ((float) (line_x + 6), (float) (y - 3), 6, 6);
-                    var rounded = Gsk.RoundedRect ();
+                    var rounded = Sit.RoundedRect ();
                     rounded.init_from_rect (dot, 3);
                     snap.push_rounded_clip (rounded);
                     snap.append_color (accent, dot);
@@ -182,7 +182,7 @@ namespace Singularity.Backups {
             double py = y_for (_position);
             var marker = Graphene.Rect ();
             marker.init ((float) (line_x - 30), (float) (py - 2), 36, 4);
-            var marker_round = Gsk.RoundedRect ();
+            var marker_round = Sit.RoundedRect ();
             marker_round.init_from_rect (marker, 2);
             snap.push_rounded_clip (marker_round);
             snap.append_color (accent, marker);

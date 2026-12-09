@@ -18,7 +18,7 @@ namespace Singularity.Backups {
         private double _position = 0;
         private double _intro = 0;
         private double _fade = 1;
-        private Gdk.Paintable? fade_from = null;
+        private Sit.Paintable? fade_from = null;
         private int selected = 0;
         private Gee.ArrayList<SnapshotItem> items = new Gee.ArrayList<SnapshotItem> ();
         private string image_folder = "";
@@ -39,7 +39,7 @@ namespace Singularity.Backups {
         private float[] star_radius = new float[STARS];
         private float[] star_size = new float[STARS];
         private float[] star_light = new float[STARS];
-        private Gdk.RGBA accent = { 0.36f, 0.62f, 1.0f, 1.0f };
+        private Sit.RGBA accent = { 0.36f, 0.62f, 1.0f, 1.0f };
         private bool closing = false;
         public string? resume_snapshot = null;
         public bool started { get; private set; default = false; }
@@ -83,7 +83,7 @@ namespace Singularity.Backups {
                 star_size[i] = (float) rng.double_range (0.6, 2.2);
                 star_light[i] = (float) rng.double_range (0.25, 0.95);
             }
-            var parsed = Gdk.RGBA ();
+            var parsed = Sit.RGBA ();
             if (parsed.parse (Singularity.Style.StyleManager.get_default ().accent_hex)) accent = parsed;
 
             card = new SnapshotBrowser (app);
@@ -169,12 +169,12 @@ namespace Singularity.Backups {
             var keys = new EventControllerKey ();
             keys.propagation_phase = PropagationPhase.CAPTURE;
             keys.key_pressed.connect ((keyval, code, state) => {
-                if (keyval == Gdk.Key.Escape) {
+                if (keyval == Sit.Key.Escape) {
                     if (quick_look.visible) quick_look.close ();
                     else leave ();
                     return true;
                 }
-                if (keyval == Gdk.Key.space && !quick_look.visible) {
+                if (keyval == Sit.Key.space && !quick_look.visible) {
                     var sel = card.selected_items ();
                     if (sel.size > 0) {
                         preview.begin (sel[0]);
@@ -182,12 +182,12 @@ namespace Singularity.Backups {
                     }
                     return false;
                 }
-                bool ctrl = (state & Gdk.ModifierType.CONTROL_MASK) != 0;
-                if (keyval == Gdk.Key.Page_Up || (ctrl && keyval == Gdk.Key.Up)) {
+                bool ctrl = (state & Sit.ModifierType.CONTROL_MASK) != 0;
+                if (keyval == Sit.Key.Page_Up || (ctrl && keyval == Sit.Key.Up)) {
                     step (1);
                     return true;
                 }
-                if (keyval == Gdk.Key.Page_Down || (ctrl && keyval == Gdk.Key.Down)) {
+                if (keyval == Sit.Key.Page_Down || (ctrl && keyval == Sit.Key.Down)) {
                     step (-1);
                     return true;
                 }
@@ -292,10 +292,10 @@ namespace Singularity.Backups {
         public async void open_at (string path, bool versions) {
             string folder = path;
             string? select = null;
-            var f = File.new_for_path (Path.build_filename (Environment.get_home_dir (), path));
+            var f = File.new_for_path (GLib.Path.build_filename (Environment.get_home_dir (), path));
             if (path != "" && (versions || f.query_file_type (FileQueryInfoFlags.NOFOLLOW_SYMLINKS) != FileType.DIRECTORY)) {
-                folder = path.contains ("/") ? Path.get_dirname (path) : "";
-                select = Path.get_basename (path);
+                folder = path.contains ("/") ? GLib.Path.get_dirname (path) : "";
+                select = GLib.Path.get_basename (path);
             }
             clear_images ();
             image_folder = folder;
@@ -464,7 +464,7 @@ namespace Singularity.Backups {
         private void draw_background (Snapshot snap, int width, int height) {
             var full = Graphene.Rect ();
             full.init (0, 0, width, height);
-            Gsk.ColorStop[] stops = {
+            Sit.ColorStop[] stops = {
                 { 0.0f, { 0.05f, 0.07f, 0.16f, 1 } },
                 { 0.55f, { 0.02f, 0.03f, 0.08f, 1 } },
                 { 1.0f, { 0.0f, 0.0f, 0.02f, 1 } }
@@ -479,11 +479,11 @@ namespace Singularity.Backups {
             double vy = card_rect.get_y () - card_rect.get_height () * 0.42;
             var center = Graphene.Point ();
             center.init ((float) vx, (float) vy);
-            Gdk.RGBA glow = accent;
+            Sit.RGBA glow = accent;
             glow.alpha = (float) (0.30 * _intro);
-            Gdk.RGBA clear = accent;
+            Sit.RGBA clear = accent;
             clear.alpha = 0;
-            Gsk.ColorStop[] glow_stops = { { 0.0f, glow }, { 1.0f, clear } };
+            Sit.ColorStop[] glow_stops = { { 0.0f, glow }, { 1.0f, clear } };
             snap.append_radial_gradient (full, center, width * 0.42f, height * 0.36f, 0, 1, glow_stops);
 
             double travel = Singularity.Motion.reduced () ? selected : _position;
@@ -496,10 +496,10 @@ namespace Singularity.Backups {
                 double y = vy + Math.sin (star_angle[i]) * rr * 0.8;
                 if (x < 0 || y < 0 || x > width || y > height) continue;
                 double size = star_size[i] * (0.4 + r);
-                Gdk.RGBA c = { 0.85f, 0.9f, 1, (float) (star_light[i] * double.min (1, r * 4) * _intro) };
+                Sit.RGBA c = { 0.85f, 0.9f, 1, (float) (star_light[i] * double.min (1, r * 4) * _intro) };
                 var dot = Graphene.Rect ();
                 dot.init ((float) (x - size / 2), (float) (y - size / 2), (float) size, (float) size);
-                var rounded = Gsk.RoundedRect ();
+                var rounded = Sit.RoundedRect ();
                 rounded.init_from_rect (dot, (float) size / 2);
                 snap.push_rounded_clip (rounded);
                 snap.append_color (c, dot);
@@ -510,17 +510,17 @@ namespace Singularity.Backups {
         private void draw_generic_frame (Snapshot snap, SnapshotItem item, float w, float h) {
             var rect = Graphene.Rect ();
             rect.init (0, 0, w, h);
-            var rounded = Gsk.RoundedRect ();
+            var rounded = Sit.RoundedRect ();
             rounded.init_from_rect (rect, 14);
-            Gdk.RGBA ink = card.get_color ();
+            Sit.RGBA ink = card.get_color ();
             bool light = (ink.red + ink.green + ink.blue) / 3 < 0.5;
-            Gdk.RGBA bg = light ? Gdk.RGBA () { red = 0.96f, green = 0.957f, blue = 0.95f, alpha = 1 }
-                                : Gdk.RGBA () { red = 0.13f, green = 0.14f, blue = 0.18f, alpha = 1 };
-            Gdk.RGBA header = light ? Gdk.RGBA () { red = 0.93f, green = 0.93f, blue = 0.935f, alpha = 1 }
-                                    : Gdk.RGBA () { red = 0.17f, green = 0.18f, blue = 0.23f, alpha = 1 };
-            Gdk.RGBA line = ink;
+            Sit.RGBA bg = light ? Sit.RGBA () { red = 0.96f, green = 0.957f, blue = 0.95f, alpha = 1 }
+                                : Sit.RGBA () { red = 0.13f, green = 0.14f, blue = 0.18f, alpha = 1 };
+            Sit.RGBA header = light ? Sit.RGBA () { red = 0.93f, green = 0.93f, blue = 0.935f, alpha = 1 }
+                                    : Sit.RGBA () { red = 0.17f, green = 0.18f, blue = 0.23f, alpha = 1 };
+            Sit.RGBA line = ink;
             line.alpha = 0.08f;
-            Gdk.RGBA text = ink;
+            Sit.RGBA text = ink;
             text.alpha = 0.75f;
             snap.push_rounded_clip (rounded);
             snap.append_color (bg, rect);
@@ -537,7 +537,7 @@ namespace Singularity.Backups {
                 bar.init (56, y + 5, (float) (w * (0.22 + ((i * 37) % 30) / 100.0)), 10);
                 snap.append_color (line, bar);
             }
-            var layout = create_pango_layout ("%s  ·  %s".printf (image_folder == "" ? _("Home") : Path.get_basename (image_folder), item.title ()));
+            var layout = create_pango_layout ("%s  ·  %s".printf (image_folder == "" ? _("Home") : GLib.Path.get_basename (image_folder), item.title ()));
             layout.set_width ((int) ((w - 40) * Pango.SCALE));
             layout.set_ellipsize (Pango.EllipsizeMode.END);
             snap.save ();
@@ -566,9 +566,9 @@ namespace Singularity.Backups {
             snap.push_opacity (alpha);
             var rect = Graphene.Rect ();
             rect.init (0, 0, w, h);
-            var outline = Gsk.RoundedRect ();
+            var outline = Sit.RoundedRect ();
             outline.init_from_rect (rect, 14);
-            Gdk.RGBA shadow = { 0, 0, 0, 0.45f };
+            Sit.RGBA shadow = { 0, 0, 0, 0.45f };
             snap.append_outset_shadow (outline, shadow, 0, 10, 0, 30);
             if (index == selected) {
                 p.init (-card_rect.get_x (), -card_rect.get_y ());
@@ -583,7 +583,7 @@ namespace Singularity.Backups {
             double dim = d > 0 ? double.min (0.55, d * 0.09) : 0;
             if (dim > 0) {
                 snap.push_rounded_clip (outline);
-                Gdk.RGBA veil = { 0.01f, 0.02f, 0.06f, (float) dim };
+                Sit.RGBA veil = { 0.01f, 0.02f, 0.06f, (float) dim };
                 snap.append_color (veil, rect);
                 snap.pop ();
             }
@@ -615,12 +615,12 @@ namespace Singularity.Backups {
                 snap.translate (p);
                 var base_rect = Graphene.Rect ();
                 base_rect.init (0, 0, w, h);
-                var base_round = Gsk.RoundedRect ();
+                var base_round = Sit.RoundedRect ();
                 base_round.init_from_rect (base_rect, 14);
-                Gdk.RGBA ink = card.get_color ();
+                Sit.RGBA ink = card.get_color ();
                 bool light = (ink.red + ink.green + ink.blue) / 3 < 0.5;
-                Gdk.RGBA paper = light ? Gdk.RGBA () { red = 0.96f, green = 0.957f, blue = 0.95f, alpha = 1 }
-                                       : Gdk.RGBA () { red = 0.13f, green = 0.14f, blue = 0.18f, alpha = 1 };
+                Sit.RGBA paper = light ? Sit.RGBA () { red = 0.96f, green = 0.957f, blue = 0.95f, alpha = 1 }
+                                       : Sit.RGBA () { red = 0.13f, green = 0.14f, blue = 0.18f, alpha = 1 };
                 snap.push_rounded_clip (base_round);
                 snap.append_color (paper, base_rect);
                 snap.pop ();
@@ -646,7 +646,7 @@ namespace Singularity.Backups {
             string snapshot_id = e.origin != "" ? e.origin : item.id;
             string file;
             try {
-                if (item.live && e.change != "removed") file = Path.build_filename (Environment.get_home_dir (), e.path);
+                if (item.live && e.change != "removed") file = GLib.Path.build_filename (Environment.get_home_dir (), e.path);
                 else file = yield app.daemon.get_file (snapshot_id, e.path);
             } catch (Error err) {
                 toast (new Toast (error_text (err)));
@@ -680,7 +680,7 @@ namespace Singularity.Backups {
             if (sel.size == 0 && card.folder != "") {
                 var here = new EntryItem ();
                 here.path = card.folder;
-                here.name = Path.get_basename (card.folder);
+                here.name = GLib.Path.get_basename (card.folder);
                 here.kind = "directory";
                 here.origin = items[selected].id;
                 sel.add (here);
@@ -732,7 +732,7 @@ namespace Singularity.Backups {
             }
             if (done.length == 0) return;
             string first = done[0];
-            var t = new Toast (done.length == 1 ? _("Restored “%s”").printf (Path.get_basename (first))
+            var t = new Toast (done.length == 1 ? _("Restored “%s”").printf (GLib.Path.get_basename (first))
                                                 : ngettext ("Restored %d item", "Restored %d items", done.length).printf (done.length));
             t.button_label = _("Show in Files");
             t.button_clicked.connect (() => show_in_files (first));
@@ -754,7 +754,7 @@ namespace Singularity.Backups {
         }
 
         private async string? ask_conflict (string[] conflicts) {
-            string title = conflicts.length == 1 ? _("“%s” Already Exists").printf (Path.get_basename (conflicts[0]))
+            string title = conflicts.length == 1 ? _("“%s” Already Exists").printf (GLib.Path.get_basename (conflicts[0]))
                                                  : ngettext ("%d Item Already Exists", "%d Items Already Exist", conflicts.length).printf (conflicts.length);
             var dialog = new ConfirmDialog (app, title, "dev.sinty.backups",
                 _("Keep both, and the restored copy gets “restored” in its name, or replace the current version. A replaced version goes to the Trash."),

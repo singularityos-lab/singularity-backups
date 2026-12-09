@@ -8,7 +8,7 @@ namespace Singularity.Backups {
         public uint64 added_bytes { get; set; default = 0; }
         public string[] warnings { get; set; default = {}; }
         public string[] providers { get; set; default = {}; }
-        public Gdk.Paintable? image { get; set; default = null; }
+        public Sit.Paintable? image { get; set; default = null; }
         public string image_path { get; set; default = ""; }
 
         public SnapshotItem.now () {

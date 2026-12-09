@@ -139,7 +139,7 @@ namespace Singularity.Backups {
             string type = entry.content_type;
             if (ContentType.is_a (type, "image/*") && !entry.is_dir) {
                 try {
-                    picture.paintable = Gdk.Texture.from_filename (path);
+                    picture.paintable = Sit.Texture.from_filename (path);
                     stage.visible_child_name = "image";
                 } catch (Error e) {
                     show_other (entry);

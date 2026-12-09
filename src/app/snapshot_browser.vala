@@ -152,12 +152,12 @@ namespace Singularity.Backups {
             var keys = new EventControllerKey ();
             keys.propagation_phase = PropagationPhase.CAPTURE;
             keys.key_pressed.connect ((keyval, code, state) => {
-                if (keyval == Gdk.Key.space) {
+                if (keyval == Sit.Key.space) {
                     var sel = selected_items ();
                     if (sel.size > 0) preview_requested (sel[0]);
                     return true;
                 }
-                if (keyval == Gdk.Key.BackSpace || (keyval == Gdk.Key.Up && (state & Gdk.ModifierType.ALT_MASK) != 0)) {
+                if (keyval == Sit.Key.BackSpace || (keyval == Sit.Key.Up && (state & Sit.ModifierType.ALT_MASK) != 0)) {
                     go_up ();
                     return true;
                 }
@@ -218,8 +218,8 @@ namespace Singularity.Backups {
 
         private void go_up () {
             if (folder == "") return;
-            string parent = folder.contains ("/") ? Path.get_dirname (folder) : "";
-            string child = Path.get_basename (folder);
+            string parent = folder.contains ("/") ? GLib.Path.get_dirname (folder) : "";
+            string child = GLib.Path.get_basename (folder);
             open_folder (parent, child);
         }
 
@@ -236,7 +236,7 @@ namespace Singularity.Backups {
 
         private string folder_title () {
             if (folder == "") return _("Home");
-            return Path.get_basename (folder);
+            return GLib.Path.get_basename (folder);
         }
 
         private void sync_empty () {
@@ -308,7 +308,7 @@ namespace Singularity.Backups {
         }
 
         private async void list_live (Gee.List<EntryItem> items) throws Error {
-            var dir = File.new_for_path (Path.build_filename (Environment.get_home_dir (), folder));
+            var dir = File.new_for_path (GLib.Path.build_filename (Environment.get_home_dir (), folder));
             var enumerator = yield dir.enumerate_children_async ("standard::name,standard::type,standard::size,standard::content-type,time::modified",
                                                                  FileQueryInfoFlags.NOFOLLOW_SYMLINKS, Priority.DEFAULT, null);
             var known = new HashTable<string, EntryItem> (str_hash, str_equal);

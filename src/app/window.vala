@@ -229,10 +229,10 @@ namespace Singularity.Backups {
             string folder = path ?? "";
             string? select = null;
             if (path != null && path != "") {
-                var f = File.new_for_path (Path.build_filename (Environment.get_home_dir (), path));
+                var f = File.new_for_path (GLib.Path.build_filename (Environment.get_home_dir (), path));
                 if (versions || f.query_file_type (FileQueryInfoFlags.NOFOLLOW_SYMLINKS) != FileType.DIRECTORY) {
-                    folder = path.contains ("/") ? Path.get_dirname (path) : "";
-                    select = Path.get_basename (path);
+                    folder = path.contains ("/") ? GLib.Path.get_dirname (path) : "";
+                    select = GLib.Path.get_basename (path);
                 }
             }
             time_travel = new TimeTravelView (app, this);
