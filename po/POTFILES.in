@@ -27,7 +27,6 @@ src/app/time_travel.vala
 src/app/timeline.vala
 src/app/snapshot_browser.vala
 src/app/quick_look.vala
-plugin/backups_status.vala
 data/dev.sinty.backups.desktop
 data/dev.sinty.backups.gschema.xml
 data/dev.sinty.backups.policy.in

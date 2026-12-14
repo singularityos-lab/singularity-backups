@@ -203,16 +203,6 @@ if iride.found()
   )
 endif
 
-shared_module('backups-status',
-  files('plugin/backups_status.vala', 'src/common/client.vala'),
-  dependencies: [engine_dep, gtk_dep, libsingularity_dep, dependency('libpeas-2')],
-  install: true,
-  install_dir: get_option('libdir') / 'singularity' / 'plugins' / 'backups-status'
-)
-install_data('plugin/backups-status.plugin',
-  install_dir: get_option('libdir') / 'singularity' / 'plugins' / 'backups-status'
-)
-
 executable('singularity-backups-cpak',
   ['src/plugins/cpak.vala'],
   dependencies: [glib_dep, gio_dep, gee_dep, json_dep],
