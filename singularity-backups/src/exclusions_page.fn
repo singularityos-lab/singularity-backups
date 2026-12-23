@@ -126,8 +126,8 @@ fn PickFolderNamed(app BackupsApp, title String, accept String, start String) Op
         fn(given fibers.Answer<Option<String>>) void capture(title, accept, start, parent) {
             const dialog = sit.NewFileDialog()
             dialog.SetTitle(title)
-            if accept.Len() > 0 { dialog.SetAcceptLabel(accept) }
-            if start.Len() > 0 { dialog.SetInitialFolder(start) }
+            if strings.ByteLen(accept) > 0 { dialog.SetAcceptLabel(accept) }
+            if strings.ByteLen(start) > 0 { dialog.SetInitialFolder(start) }
             const back = given.Clone()
             dialog.SelectFolderAsync(
                 parent,

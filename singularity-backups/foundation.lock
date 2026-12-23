@@ -11,18 +11,20 @@ package keyfile 0.1.0 sha256:adebcc0ca465c69ffb0e6fcbbbf395b716f3866085805a340e6
 package linux 0.2.20 sha256:887a0da74bf6ea129168806b16dbd9c2d13f0626cb306fba11c3186c1b7be5ba registry foundation
 package reals 0.1.5 sha256:d3367b4b3f477dd2f021b2acf5dca46ae6a6b8dfa79ae07d300cbed926de5551 registry foundation
 package sinty 0.1.62 sha256:b3868e73d1734029e267dc4946600d3b2195ab96fe060181d63278d6b9b2d433 path ../../libsinty-own/repo/sinty
-package sinty.appcore 0.1.0 sha256:8512347a3b2140eaf3036e7212ec77245f99daaab7098074fa2807ecfc4e3712 path ../../libsinty-own/repo/appcore
+package sinty.appcore 0.1.0 sha256:8dffb4b8d2b4de5ccec590943e598d6c13b3d03a2ed661636d600e50b1837339 path ../../libsinty-own/repo/appcore
 package sinty.cells 0.1.0 sha256:6ed01b0f8810bad520209e822fbd2d2ec85352e8a120be2b1b6f63d8e4715822 path ../../libsinty-own/repo/cells
 package sinty.collections 0.1.2 sha256:88bdbf198127a2d81d8f094c2f9847a64dd219dced83d58aefc0b7ada103f95e registry foundation
+package sinty.drawing 0.1.0 sha256:4feab3bc249edbdbedbbe0b8ee580ae8bcd7890009e4d0d562e51b852ca326ab path ../../libsinty-own/repo/drawing
 package sinty.fibers 0.1.0 sha256:e531a3a8e0a451733eb8ee28b78a232c2a8f5dc43b26d3bce1e80c7021c05e21 path ../../libsinty-own/repo/fibers
 package sinty.i18n 0.1.6 sha256:cd6e3844209dcfeaba6bf28a55784959575fb885d955b1084669dc585afbebbe path ../../libsinty-own/repo/i18n
+package sinty.imaging 0.1.2 sha256:5570464106507a1151f090c10197a92a28d28640ed7bbcecb85fd3a3aab3ddde path ../../libsinty-own/repo/imaging
 package sinty.iride 0.1.0 sha256:7aba9b49f49afe30cc9bd9a90ac1a45025cb9e1d145fc317c4a359046afb8f97 registry foundation
 package sinty.iride.native 0.1.0 sha256:0e31e722639b18e6440a7de27a08fb1cd1ec88b3b88a131d65fdf62bf191543c registry foundation
 package sinty.json 0.1.4 sha256:72c84bfb81a2cfba6cd2f069fd92175659d794d2c9907fa65f4947e1781dd249 path ../../libsinty-own/repo/json
 package sinty.jsondoc 0.1.0 sha256:ef1e2a885c26eca42bda2da79ac696dc80c5cbf657a9835965d89ec3be98f404 path ../../libsinty-own/repo/jsondoc
 package sinty.keychain 0.2.0 sha256:9798be694269acc9b08b49588c78c21b0da2ad29d92f4f39e70d73ebf06967cb path ../../libsinty-own/repo/keychain
 package sinty.numeric 0.1.4 sha256:29bc3c4cadd767dc16cab0439105aaaa8c2e96ea39746a580a245eb59b58730e path ../../libsinty-own/repo/numeric
-package sinty.platform 0.1.0 sha256:7e39a83603e1ad2fe3848635351a30f29bcbb10a3d0aafad387aaf0c4664ad46 path ../../libsinty-own/repo/platform
+package sinty.platform 0.1.0 sha256:56ee327c3382825cbcfadb624c7aebebf08296c862656015b192dffe708cfe58 path ../../libsinty-own/repo/platform
 package sinty.qr 0.1.2 sha256:7ccfeb79f88b4200295817d6cdab83ef7da649728721fde84254cdb20a2028b0 path ../../libsinty-own/repo/qr
 package sinty.services 0.1.23 sha256:633010a98a18bbd4b2011ece05ff28a62f1137f711afd4d90bcbd8e934ac029c path ../../libsinty-own/repo/services
 package sinty.streams 0.1.0 sha256:cb60d06b586c0a49f928d8c4c50f80097047885da56998ab2a6cadcdf1263108 path ../../libsinty-own/repo/streams
@@ -30,8 +32,8 @@ package sinty.style 0.1.2 sha256:077093773d82de489ea2cb465d8277e1937a04993d8b450
 package sinty.system 0.1.15 sha256:6e4e528a196bd8a417a837fd0a235f8861398dd9dde0a2746941a01095b9f2ba path ../../libsinty-own/repo/system
 package sinty.values 0.1.0 sha256:66f75ed992c22e873f5c4225518191c72fc39ae95e78064272733f0bcd434adc path ../../libsinty-own/repo/values
 package sinty.xml 0.1.0 sha256:d0f9396364064fc0234881616fb96ac1cb64d80691277eb2596c3097f0dc7268 path ../../libsinty-own/repo/xml
-package sinty.xmldoc 0.1.0 sha256:fff2338500d86a1bcf6f14a3d0dcd159d62e1a98ebb58e46d103aefd0f603374 path ../../libsinty-own/repo/xmldoc
-package sit 1.0.0 sha256:75fe7fcebf0d5cdcce54c5f8c758b254f56658e14fd667fa09d5f4611ce8756a path ../../libsinty-own/sit/foundation/sit
+package sinty.xmldoc 0.1.0 sha256:2cf7d34a7e8db64c266def788f76628ebca466a39aa4671e48409056e7b3c9a0 path ../../libsinty-own/repo/xmldoc
+package sit 1.0.0 sha256:d7b05249c7deefc7630ce6675dc80db69eb81024ef567bdc3fc6a3867e7574ee path ../../libsinty-own/sit/foundation/sit
 package sit.gio 1.0.0 sha256:bb2a0d50b781cac2ebd2a3d7a9e715294d00dcbf24744457d74e1e2de2da5913 path ../../libsinty-own/sit/foundation/gio
 package sit.glib 0.1.18 sha256:e29d3cd0dbca3ffbefb05885ba12e85ca0a880a9d28b9ea2beff51fd36a422a2 registry foundation
 package sit.gobject 0.1.10 sha256:c3f414005c9208f8a83c2671124ca4637b25c8c68d4a5a5d1f971ed3d592407a registry foundation
@@ -68,6 +70,7 @@ edge singularity-backups sinty
 edge singularity-backups sinty.appcore
 edge singularity-backups sinty.cells
 edge singularity-backups sinty.collections
+edge singularity-backups sinty.drawing
 edge singularity-backups sinty.fibers
 edge singularity-backups sinty.i18n
 edge singularity-backups sinty.jsondoc
@@ -110,8 +113,18 @@ edge sinty.appcore sit.gio
 edge sinty.appcore texts
 edge sinty.cells sinty.collections
 edge sinty.cells texts
+edge sinty.drawing sinty.cells
+edge sinty.drawing sinty.imaging
+edge sinty.drawing sinty.numeric
+edge sinty.drawing sinty.values
+edge sinty.drawing sit
 edge sinty.fibers sit
 edge sinty.i18n texts
+edge sinty.imaging sinty.i18n
+edge sinty.imaging sinty.numeric
+edge sinty.imaging sit
+edge sinty.imaging sit.gio
+edge sinty.imaging texts
 edge sinty.json sinty.collections
 edge sinty.jsondoc sinty.cells
 edge sinty.jsondoc sinty.json
