@@ -1,0 +1,137 @@
+package backups.engine
+
+import sinty.cells
+import sinty.fibers
+import sinty.platform
+import sinty.streams
+import sinty.values
+import std.format
+import std.text as strings
+
+enum RetentionMode {
+    Smart
+    KeepLast
+}
+
+methods RetentionMode {
+    fn Value(self) i32 {
+        match self {
+            Smart: 0
+            KeepLast: 1
+        }
+    }
+
+    fn ToString(self) String {
+        return "keep-last" if self.Value() == RetentionMode.KeepLast.Value() else "smart"
+    }
+}
+
+/// Returns the value with a number, or the first one.
+fn RetentionModeOf(value i32) RetentionMode {
+    if value == 1 return RetentionMode.KeepLast
+    RetentionMode.Smart
+}
+
+fn RetentionModeParse(text String) RetentionMode {
+    return RetentionMode.KeepLast if text == "keep-last" else RetentionMode.Smart
+}
+
+fn RetentionHourlySpan() i64 { i64.From(24 * 3600) }
+
+fn RetentionDailySpan() i64 { i64.From(30 * 86400) }
+
+fn RetentionKeepSmart(snapshots cells.List<SnapshotInfo>, now i64, zone platform.TimeZone) cells.Set<String> {
+    const kept = cells.TextSet()
+    if snapshots.Size() == 0 return kept
+    const sorted = cells.Handles<SnapshotInfo>()
+    sorted.AddAll(snapshots)
+    sorted.Sort(fn(a SnapshotInfo, b SnapshotInfo) i32 {
+        if a.Created() != b.Created() {
+            return -1 if a.Created() < b.Created() else 1
+        }
+        return strings.Compare(a.IdValue(), b.IdValue())
+    })
+    discard kept.Add(sorted.At(sorted.Size() - 1).IdValue())
+    const buckets = cells.TextSet()
+    for s in sorted.Items() {
+        const bucket = RetentionBucketFor(s.Created(), now, zone)
+        if bucket.IsNone() {
+            discard kept.Add(s.IdValue())
+            continue
+        }
+        if buckets.Add(cells.OrEmpty(bucket)) {
+            discard kept.Add(s.IdValue())
+        }
+    }
+    return kept
+}
+
+fn RetentionBucketFor(created i64, now i64, zone platform.TimeZone) Option<String> {
+    const age = now - created
+    if age < 0 return .None
+    const t = platform.DateTimeFromUnixUtc(created).ToTimezone(zone)
+    if age < RetentionHourlySpan() return .Some(t.Format("h%Y%m%d%H"))
+    if age < RetentionDailySpan() return .Some(t.Format("d%Y%m%d"))
+    return .Some("w" + values.PadZero(format.I32(t.GetWeekNumberingYear()), 4) + values.PadZero(format.I32(t.GetWeekOfYear()), 2))
+}
+
+fn RetentionDoomed(snapshots cells.List<SnapshotInfo>, mode RetentionMode, keepLast i32, now i64, zone platform.TimeZone) cells.List<String> {
+    const result = cells.Texts()
+    if mode == RetentionMode.KeepLast {
+        if keepLast <= 0 return result
+        for i in range(0, snapshots.Size() - keepLast, 1) {
+            result.Add(snapshots.At(i).IdValue())
+        }
+        return result
+    }
+    const kept = RetentionKeepSmart(snapshots, now, zone)
+    for s in snapshots.Items() {
+        if !kept.Has(s.IdValue()) {
+            result.Add(s.IdValue())
+        }
+    }
+    return result
+}
+
+struct pauseGateData {
+    paused bool
+}
+
+/// Holds a backup between two files until someone lets it go on.
+struct PauseGate implements cells.Handle<PauseGate> {
+    cell cells.Cell<pauseGateData>
+
+    fn Clone(self) PauseGate { PauseGate { cell = self.cell.Clone() } }
+
+    fn Same(self, other PauseGate) bool { self.cell.Same(other.cell) }
+
+    fn IsNull(self) bool { self.cell.IsNull() }
+
+    fn IsPaused(self) bool { cells.Read(self.cell, fn(data pauseGateData) bool { data.paused }) }
+
+    fn Pause(self) void { self.cell.Edit(fn(&data pauseGateData) void { data.paused = true }) }
+
+    fn Resume(self) void { self.cell.Edit(fn(&data pauseGateData) void { data.paused = false }) }
+
+    /// Waits until the gate opens or the work is cancelled, and tells whether it waited.
+    fn Wait(self, cancellable streams.Cancellable) bool {
+        var waited = false
+        while self.IsPaused() && !cancellable.IsCancelled() {
+            waited = true
+            fibers.Sleep(100)
+        }
+        waited
+    }
+}
+
+fn NoPauseGate() PauseGate { PauseGate { cell = cells.NullCell<pauseGateData>() } }
+
+fn NewPauseGate() PauseGate { PauseGate { cell = cells.NewCell<pauseGateData>(pauseGateData { paused = false }) } }
+
+fn BatteryPolicyHysteresis() i32 { 5 }
+
+fn BatteryPolicyShouldPause(enabled bool, pausedNow bool, onBattery bool, percent f64, threshold i32) bool {
+    if !enabled || !onBattery || percent < 0.0 return false
+    if pausedNow return percent < f64.From(threshold + BatteryPolicyHysteresis())
+    return percent < f64.From(threshold)
+}

@@ -1,0 +1,97 @@
+package backups.engine
+
+import sinty.cells
+import sinty.values
+import sit.gio as gio
+import std.text as strings
+
+struct exclusionsData {
+    names cells.List<String>
+    paths cells.List<String>
+    anchored cells.Set<String>
+    patterns cells.List<String>
+}
+
+/// The files a backup leaves out: names, paths with wildcards and fixed paths of the home folder.
+struct Exclusions implements cells.Handle<Exclusions> {
+    cell cells.Cell<exclusionsData>
+
+    fn Clone(self) Exclusions { Exclusions { cell = self.cell.Clone() } }
+
+    fn Same(self, other Exclusions) bool { self.cell.Same(other.cell) }
+
+    fn IsNull(self) bool { self.cell.IsNull() }
+
+    fn names(self) cells.List<String> { cells.Read(self.cell, fn(data exclusionsData) cells.List<String> { data.names.Clone() }) }
+
+    fn paths(self) cells.List<String> { cells.Read(self.cell, fn(data exclusionsData) cells.List<String> { data.paths.Clone() }) }
+
+    fn anchored(self) cells.Set<String> { cells.Read(self.cell, fn(data exclusionsData) cells.Set<String> { data.anchored.Clone() }) }
+
+    fn kept(self) cells.List<String> { cells.Read(self.cell, fn(data exclusionsData) cells.List<String> { data.patterns.Clone() }) }
+
+    fn Patterns(self) cells.List<String> {
+        const all = self.kept().Copy()
+        for a in self.anchored().Keys().Items() { all.Add("/" + a) }
+        all
+    }
+
+    fn Add(self, raw String) void {
+        var p = cells.Strip(raw)
+        while endsWith(p, "/") && cells.Length(p) > 1 { p = cells.Substring(p, 0, cells.Length(p) - 1) }
+        if p == "" || p == "/" return
+        if !startsWith(p, "/") || hasWildcard(p) { self.kept().Add(strings.Copy(p)) }
+        if startsWith(p, "/") {
+            const rel = from(p, 1)
+            if hasWildcard(rel) {
+                self.paths().Add(rel)
+            } else {
+                discard self.anchored().Add(rel)
+            }
+            return
+        }
+        if contains(p, "/") {
+            self.paths().Add(strings.Copy(p))
+            self.paths().Add("*/" + p)
+            return
+        }
+        self.names().Add(p)
+    }
+
+    fn AddPath(self, relative String) void {
+        if relative != "" { discard self.anchored().Add(strings.Copy(relative)) }
+    }
+
+    fn Excluded(self, relative String) bool {
+        if relative == "" return false
+        if self.anchored().Has(relative) return true
+        const name = values.BaseName(relative)
+        for pattern in self.names().Items() {
+            if gio.PatternMatchSimple(pattern, name) return true
+        }
+        for pattern in self.paths().Items() {
+            if gio.PatternMatchSimple(pattern, relative) return true
+        }
+        false
+    }
+}
+
+fn hasWildcard(value String) bool { contains(value, "*") || contains(value, "?") }
+
+fn NoExclusions() Exclusions { Exclusions { cell = cells.NullCell<exclusionsData>() } }
+
+fn NewExclusions(patterns cells.List<String>) Exclusions {
+    const made = Exclusions {
+        cell = cells.NewCell<exclusionsData>(
+            exclusionsData { names = cells.Texts() paths = cells.Texts() anchored = cells.TextSet() patterns = cells.Texts() }
+        )
+    }
+    for raw in patterns.Items() { made.Add(raw) }
+    made
+}
+
+fn ExclusionsDefaults() cells.List<String> {
+    cells.TextsOf(
+        [".cache", ".local/share/Trash", ".var/app/*/cache", "node_modules", ".tmp", "*.tmp", "*.part", "*.crdownload"]
+    )
+}

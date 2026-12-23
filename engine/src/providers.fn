@@ -1,0 +1,380 @@
+package backups.engine
+
+import sinty.cells
+import sinty.jsondoc
+import sinty.streams
+import sinty.values
+import sit.gio as gio
+import std.text as strings
+
+enum providerKind {
+    Nothing
+    UserData
+    Flatpak
+    ABRoot
+    Plugin(PluginProvider)
+}
+
+/// One kind of data that a backup can hold. The built in ones have no state of their own.
+struct Provider implements cells.Handle<Provider> {
+    kind providerKind
+
+    fn Clone(self) Provider {
+        match self.kind {
+            Nothing: Provider { kind = .Nothing }
+            UserData: Provider { kind = .UserData }
+            Flatpak: Provider { kind = .Flatpak }
+            ABRoot: Provider { kind = .ABRoot }
+            Plugin(held): Provider { kind = .Plugin(held.Clone()) }
+        }
+    }
+
+    fn Same(self, other Provider) bool { self.IdValue() == other.IdValue() }
+
+    fn IsNull(self) bool {
+        match self.kind {
+            Nothing: true
+            _: false
+        }
+    }
+
+    fn IdValue(self) String {
+        match self.kind {
+            Nothing: ""
+            UserData: "userdata"
+            Flatpak: "flatpak"
+            ABRoot: "abroot"
+            Plugin(held): held.IdValue()
+        }
+    }
+
+    fn Title(self) String {
+        match self.kind {
+            Nothing: ""
+            UserData: tr("Personal Files")
+            Flatpak: tr("Flatpak Apps")
+            ABRoot: tr("ABRoot Configuration")
+            Plugin(held): held.Title()
+        }
+    }
+
+    fn Description(self) String {
+        match self.kind {
+            Nothing: ""
+            UserData: tr("Your home folder, with documents, pictures, settings and app data")
+            Flatpak: tr("Installed apps and their data, reinstalled when you restore")
+            ABRoot: tr("The system packages and settings managed by ABRoot")
+            Plugin(held): held.Description()
+        }
+    }
+
+    fn IconName(self) String {
+        match self.kind {
+            Nothing: ""
+            UserData: "user-home"
+            Flatpak: "package-x-generic"
+            ABRoot: "drive-harddisk-system"
+            Plugin(held): held.IconName()
+        }
+    }
+
+    fn Available(self, plan BackupPlan) bool {
+        match self.kind {
+            Nothing: false
+            UserData: plan.SourceHome() != "" && values.IsDirectory(plan.SourceHome())
+            Flatpak: gio.FindProgramInPath("flatpak") != ""
+            ABRoot: abrootAvailable(plan)
+            Plugin(held): held.Available(plan)
+        }
+    }
+
+    /// Readies the data in the staging folder where it needs it, and names the folder to back up.
+    fn Prepare(self, plan BackupPlan, staging String, repository Option<String>) Result<SourceRoot, values.Fault> {
+        match self.kind {
+            Nothing: .Ok(NoSourceRoot())
+            UserData: .Ok(userDataRoot(plan, cells.OrEmpty(repository)))
+            Flatpak: flatpakRoot(staging)
+            ABRoot: .Ok(NewSourceRoot(ABRootProviderRootPath(plan), "abroot", NoExclusions()))
+            Plugin(held): held.Prepare(plan, staging)
+        }
+    }
+
+    fn RestoreAll(self, backend Backend, snapshot String, plan BackupPlan, cancellable streams.Cancellable) Result<void, values.Fault> {
+        match self.kind {
+            Nothing: .Ok
+            UserData: restoreUserData(backend, snapshot, plan, cancellable)
+            Flatpak: restoreFlatpak(backend, snapshot, plan, cancellable)
+            ABRoot: restoreABRoot(backend, snapshot, plan, cancellable)
+            Plugin(held): held.RestoreAll(backend, snapshot, plan, cancellable)
+        }
+    }
+
+    /// Lists the folders to back up besides the prepared one.
+    fn DataRoots(self, plan BackupPlan) cells.List<SourceRoot> {
+        match self.kind {
+            Flatpak: flatpakDataRoots(plan)
+            Plugin(held): held.DataRoots()
+            _: cells.Handles<SourceRoot>()
+        }
+    }
+
+    fn AsPluginProvider(self) PluginProvider {
+        match self.kind {
+            Plugin(held): held.Clone()
+            _: NoPluginProvider()
+        }
+    }
+
+    fn IsPluginProvider(self) bool { !self.AsPluginProvider().IsNull() }
+}
+
+fn NoProvider() Provider { Provider { kind = .Nothing } }
+
+fn NewUserDataProvider() Provider { Provider { kind = .UserData } }
+
+fn NewFlatpakProvider() Provider { Provider { kind = .Flatpak } }
+
+fn NewABRootProvider() Provider { Provider { kind = .ABRoot } }
+
+fn userDataRoot(plan BackupPlan, repository String) SourceRoot {
+    const ex = NewExclusions(plan.Exclusions())
+    const home = homeHead(plan)
+    if startsWith(repository, home) { ex.AddPath(from(repository, cells.Length(home))) }
+    ex.AddPath(".local/state/singularity-backups")
+    NewSourceRoot(plan.SourceHome(), "userdata", ex)
+}
+
+fn restoreUserData(backend Backend, snapshot String, plan BackupPlan, cancellable streams.Cancellable) Result<void, values.Fault> {
+    const found = backend.Lookup(snapshot, "userdata") else fault { return .Err(fault) }
+    if found.IsNull() return .Ok
+    backend.Restore(snapshot, "userdata", plan.SourceHome(), true, cancellable)
+}
+
+struct flatpakAppData {
+    appId String
+    origin String
+    branch String
+    installation String
+}
+
+struct FlatpakApp implements cells.Handle<FlatpakApp> {
+    cell cells.Cell<flatpakAppData>
+
+    fn Clone(self) FlatpakApp { FlatpakApp { cell = self.cell.Clone() } }
+
+    fn Same(self, other FlatpakApp) bool { self.cell.Same(other.cell) }
+
+    fn AppId(self) String { cells.Read(self.cell, fn(data flatpakAppData) String { strings.Copy(data.appId) }) }
+
+    fn Origin(self) String { cells.Read(self.cell, fn(data flatpakAppData) String { strings.Copy(data.origin) }) }
+
+    fn Branch(self) String { cells.Read(self.cell, fn(data flatpakAppData) String { strings.Copy(data.branch) }) }
+
+    fn Installation(self) String { cells.Read(self.cell, fn(data flatpakAppData) String { strings.Copy(data.installation) }) }
+}
+
+fn NewFlatpakApp($appId String, $origin String, $branch String, $installation String) FlatpakApp {
+    FlatpakApp {
+        cell = cells.NewCell<flatpakAppData>(
+            flatpakAppData { appId = appId origin = origin branch = branch installation = installation }
+        )
+    }
+}
+
+fn FlatpakProviderParseList(output String) cells.List<FlatpakApp> {
+    const apps = cells.Handles<FlatpakApp>()
+    for line in cells.Split(output, "\n", 0).Items() {
+        const f = cells.Split(line, "\t", 0)
+        if f.Size() < 3 continue
+        const appId = cells.Strip(f.At(0))
+        if appId == "" continue
+        const place = cells.Strip(f.At(3)) if f.Size() > 3 else ""
+        const installation = place if place != "" else "user"
+        apps.Add(NewFlatpakApp($appId, cells.Strip(f.At(1)), cells.Strip(f.At(2)), $installation))
+    }
+    apps
+}
+
+fn FlatpakProviderToJson(apps cells.List<FlatpakApp>) String {
+    const b = jsondoc.NewBuilder()
+    b.BeginArray()
+    for a in apps.Items() {
+        b.BeginObject()
+        b.SetMemberName("id")
+        b.AddStringValue(a.AppId())
+        b.SetMemberName("origin")
+        b.AddStringValue(a.Origin())
+        b.SetMemberName("branch")
+        b.AddStringValue(a.Branch())
+        b.SetMemberName("installation")
+        b.AddStringValue(a.Installation())
+        b.EndObject()
+    }
+    b.EndArray()
+    jsondoc.ToString(b.GetRoot(), true)
+}
+
+fn FlatpakProviderFromJson(data String) Result<cells.List<FlatpakApp>, values.Fault> {
+    const node = jsondoc.FromText(data) else fault { return .Err(fault) }
+    const apps = cells.Handles<FlatpakApp>()
+    if node.IsNull() || node.GetNodeType() != jsondoc.NodeType.Array return .Ok(apps)
+    for n in node.GetArray().GetElements().Items() {
+        const o = n.GetObject()
+        const appId = o.GetStringMemberWithDefault("id", "")
+        if appId == "" continue
+        apps.Add(
+            NewFlatpakApp(
+                $appId,
+                o.GetStringMemberWithDefault("origin", ""),
+                o.GetStringMemberWithDefault("branch", ""),
+                o.GetStringMemberWithDefault("installation", "user")
+            )
+        )
+    }
+    .Ok(apps)
+}
+
+fn flatpakRoot(staging String) Result<SourceRoot, values.Fault> {
+    const dir = joined(staging, "flatpak")
+    discard makeFolders(dir, 448)
+    const argv = cells.TextsOf(["flatpak", "list", "--app", "--columns=application,origin,branch,installation"])
+    const end = runProgram(argv, true, false, cells.TextTable(), never()) else fault { return .Err(fault) }
+    if end.Status != 0 return .Err(Failed(tr("Cannot list the installed Flatpak apps")))
+    const text = FlatpakProviderToJson(FlatpakProviderParseList(end.Output))
+    const written = values.WriteFile(joined(dir, "apps.json"), values.OctetsOfText(text)) else fault { return .Err(fault) }
+    discard written
+    .Ok(NewSourceRoot(dir, "flatpak", NoExclusions()))
+}
+
+fn FlatpakProviderDataFolder(plan BackupPlan) String { joined3(plan.SourceHome(), ".var", "app") }
+
+fn flatpakDataRoots(plan BackupPlan) cells.List<SourceRoot> {
+    const list = cells.Handles<SourceRoot>()
+    if plan.Providers().Contains("userdata") || plan.SourceHome() == "" return list
+    const data = FlatpakProviderDataFolder(plan)
+    if values.IsDirectory(data) { list.Add(NewSourceRoot(data, "flatpak/data", NewExclusions(cells.TextsOf(["/*/cache", "/*/.cache"])))) }
+    list
+}
+
+fn FlatpakProviderInstalled(app FlatpakApp) bool {
+    programStatus(cells.TextsOf(["flatpak", "info", "--" + app.Installation(), app.AppId()])) == 0
+}
+
+fn restoreFlatpak(backend Backend, snapshot String, plan BackupPlan, cancellable streams.Cancellable) Result<void, values.Fault> {
+    const kept = backend.Lookup(snapshot, "flatpak/data") else fault { return .Err(fault) }
+    if !kept.IsNull() {
+        const data = FlatpakProviderDataFolder(plan)
+        discard makeFolders(data, 448)
+        backend.Restore(snapshot, "flatpak/data", data, true, cancellable) else fault { return .Err(fault) }
+    }
+    const listed = backend.Lookup(snapshot, "flatpak/apps.json") else fault { return .Err(fault) }
+    if listed.IsNull() return .Ok
+    const file = backend.Materialize(snapshot, "flatpak/apps.json", cancellable) else fault { return .Err(fault) }
+    const text = values.ReadFile(file) else fault { return .Err(fault) }
+    const apps = FlatpakProviderFromJson(text.Text()) else fault { return .Err(fault) }
+    const failed = cells.Texts()
+    for app in apps.Items() {
+        if cancellable.IsCancelled() return .Err(Cancelled(tr("Cancelled")))
+        if FlatpakProviderInstalled(app) continue
+        const installation = "--system" if app.Installation() == "system" else "--user"
+        const name = app.AppId() + "//" + app.Branch() if app.Branch() != "" else app.AppId()
+        const argv = cells.TextsOf(["flatpak", "install", installation, "--noninteractive", "-y", app.Origin(), name])
+        const end = runProgram(argv, false, false, cells.TextTable(), never()) else fault { return .Err(fault) }
+        if end.Status != 0 { failed.Add(app.AppId()) }
+    }
+    if failed.Size() == 0 return .Ok
+    .Err(Failed(fill("Some apps could not be reinstalled: %s", cells.Join(", ", failed))))
+}
+
+@threadlocal
+var usableCommands cells.Map<String, i64> = cells.NullMap<String, i64>()
+
+fn knownCommands() cells.Map<String, i64> {
+    const held = usableCommands.With(fn(value cells.Map<String, i64>) cells.Map<String, i64> { value.Clone() })
+    if !held.IsNull() return held
+    const fresh = cells.TextMap<i64>(fn(value i64) i64 { value })
+    usableCommands.Edit(fn(&value cells.Map<String, i64>) void capture(fresh) { value = fresh.Clone() })
+    fresh
+}
+
+fn ABRootProviderRootPath(plan BackupPlan) String { joined3(plan.SystemRoot(), "etc", "abroot") }
+
+fn ABRootProviderHasConfig(plan BackupPlan) bool {
+    const root = ABRootProviderRootPath(plan)
+    if !values.IsDirectory(root) return false
+    if values.IsRegularFile(joined(root, "abroot.json")) return true
+    values.IsRegularFile(joined(joined3(plan.SystemRoot(), "usr", "share"), joined("abroot", "abroot.json")))
+}
+
+fn ABRootProviderCommand(plan BackupPlan) Option<String> {
+    const cmd = plan.AbrootCommand()
+    if cmd == "" return .None
+    if isAbsolute(cmd) {
+        if values.IsExecutable(cmd) return .Some(cmd)
+        return .None
+    }
+    const found = gio.FindProgramInPath(cmd)
+    if found == "" return .None
+    .Some(found)
+}
+
+fn abrootEnvironment(plan BackupPlan) cells.Map<String, String> {
+    const env = cells.TextTable()
+    if plan.SystemRoot() != "/" { env.Set("SINGULARITY_BACKUPS_SYSTEM_ROOT", plan.SystemRoot()) }
+    env
+}
+
+/// Asks the command for its status and remembers the answer for five minutes.
+fn abrootAvailable(plan BackupPlan) bool {
+    if !ABRootProviderHasConfig(plan) return false
+    const cmd = ABRootProviderCommand(plan) else { return false }
+    const key = cmd + "\n" + plan.SystemRoot()
+    const now = values.MonotonicMicros()
+    const known = knownCommands()
+    if known.Has(key) {
+        const last = known.At(key)
+        const moment = -last if last < 0 else last
+        if now - moment < 300000000 return last > 0
+    }
+    const ok = PluginRunnerRun(cells.TextsOf([cmd, "status", "--json"]), 15, abrootEnvironment(plan), never()).IsOk()
+    known.Set(key, now if ok else -now)
+    ok
+}
+
+fn restoreABRoot(backend Backend, snapshot String, plan BackupPlan, cancellable streams.Cancellable) Result<void, values.Fault> {
+    const found = backend.Lookup(snapshot, "abroot") else fault { return .Err(fault) }
+    if found.IsNull() return .Ok
+    const source = backend.Materialize(snapshot, "abroot", cancellable) else fault { return .Err(fault) }
+    const helper = plan.SystemHelper()
+    if helper == "" || !values.IsExecutable(helper) {
+        return .Err(Unsupported(tr("Restoring the system configuration is not available on this system")))
+    }
+    const argv = cells.Texts()
+    if plan.SystemRoot() == "/" { argv.Add("pkexec") }
+    argv.Add(helper)
+    argv.Add("restore-abroot")
+    argv.Add(source)
+    const end = runProgram(argv, false, true, abrootEnvironment(plan), never()) else fault { return .Err(fault) }
+    if end.Status == 0 return .Ok
+    .Err(Failed(fill("The system configuration was not restored: %s", cells.Strip(end.Errors))))
+}
+
+/// Lists the built in kinds of data and the ones of the plugins.
+fn ProvidersAll() cells.List<Provider> {
+    const list = cells.Handles<Provider>()
+    list.Add(NewUserDataProvider())
+    list.Add(NewFlatpakProvider())
+    list.Add(NewABRootProvider())
+    const builtin = cells.TextsOf(["userdata", "flatpak", "abroot"])
+    for m in PluginRegistryDiscover(PluginKind.Source).Items() {
+        if !builtin.Contains(m.IdValue()) { list.Add(NewPluginProvider(m).AsProvider()) }
+    }
+    list
+}
+
+fn ProvidersFind(id String) Provider {
+    for p in ProvidersAll().Items() {
+        if p.IdValue() == id return p
+    }
+    NoProvider()
+}

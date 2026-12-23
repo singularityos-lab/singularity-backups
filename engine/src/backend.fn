@@ -1,0 +1,304 @@
+package backups.engine
+
+import sinty.cells
+import sinty.streams
+import sinty.values
+import std.text as strings
+
+struct sourceRootData {
+    path String
+    prefix String
+    exclusions Exclusions
+}
+
+/// A folder to back up and the name it takes in the backup.
+struct SourceRoot implements cells.Handle<SourceRoot> {
+    cell cells.Cell<sourceRootData>
+
+    fn Clone(self) SourceRoot { SourceRoot { cell = self.cell.Clone() } }
+
+    fn Same(self, other SourceRoot) bool { self.cell.Same(other.cell) }
+
+    fn IsNull(self) bool { self.cell.IsNull() }
+
+    fn Path(self) String { cells.Read(self.cell, fn(data sourceRootData) String { strings.Copy(data.path) }) }
+
+    fn Prefix(self) String { cells.Read(self.cell, fn(data sourceRootData) String { strings.Copy(data.prefix) }) }
+
+    fn Exclusions(self) Exclusions { cells.Read(self.cell, fn(data sourceRootData) Exclusions { data.exclusions.Clone() }) }
+
+    fn leavesOut(self, relative String) bool {
+        const exclusions = self.Exclusions()
+        !exclusions.IsNull() && exclusions.Excluded(relative)
+    }
+}
+
+fn NewSourceRoot(path String, prefix String, exclusions Exclusions) SourceRoot {
+    SourceRoot {
+        cell = cells.NewCell<sourceRootData>(
+            sourceRootData { path = strings.Copy(path) prefix = strings.Copy(prefix) exclusions = exclusions.Clone() }
+        )
+    }
+}
+
+fn NoSourceRoot() SourceRoot { SourceRoot { cell = cells.NullCell<sourceRootData>() } }
+
+enum backendKind {
+    Nothing
+    Local(LocalBackend)
+    Exec(ExecBackend)
+    Remote(RemoteBackend)
+}
+
+/// A place that holds backups. Clones are the same one.
+struct Backend implements cells.Handle<Backend> {
+    kind backendKind
+
+    fn Clone(self) Backend {
+        match self.kind {
+            Nothing: Backend { kind = .Nothing }
+            Local(held): Backend { kind = .Local(held.Clone()) }
+            Exec(held): Backend { kind = .Exec(held.Clone()) }
+            Remote(held): Backend { kind = .Remote(held.Clone()) }
+        }
+    }
+
+    fn Id(self) u64 {
+        match self.kind {
+            Nothing: 0
+            Local(held): held.Id()
+            Exec(held): held.Id()
+            Remote(held): held.Id()
+        }
+    }
+
+    fn Same(self, other Backend) bool { self.Id() == other.Id() }
+
+    fn IsNull(self) bool { self.Id() == 0 }
+
+    fn IdValue(self) String {
+        match self.kind {
+            Nothing: ""
+            Local(held): held.IdValue()
+            Exec(held): held.IdValue()
+            Remote(held): held.IdValue()
+        }
+    }
+
+    fn Location(self) String {
+        match self.kind {
+            Nothing: ""
+            Local(held): held.Location()
+            Exec(held): held.Location()
+            Remote(held): held.Location()
+        }
+    }
+
+    fn SupportsDedup(self) bool {
+        match self.kind {
+            Nothing: false
+            Local(held): held.SupportsDedup()
+            Exec(held): held.SupportsDedup()
+            Remote(held): held.SupportsDedup()
+        }
+    }
+
+    fn Open(self, location String) Result<void, values.Fault> {
+        match self.kind {
+            Nothing: .Err(noBackend())
+            Local(held): held.Open(location)
+            Exec(held): held.Open(location)
+            Remote(held): held.Open(location)
+        }
+    }
+
+    fn ListSnapshots(self) Result<cells.List<SnapshotInfo>, values.Fault> {
+        match self.kind {
+            Nothing: .Err(noBackend())
+            Local(held): held.ListSnapshots()
+            Exec(held): held.ListSnapshots()
+            Remote(held): held.ListSnapshots()
+        }
+    }
+
+    fn CreateSnapshot(
+        self,
+        plan BackupPlan,
+        roots cells.List<SourceRoot>,
+        cancellable streams.Cancellable,
+        progress ProgressFunc
+    ) Result<SnapshotInfo, values.Fault> {
+        match self.kind {
+            Nothing: .Err(noBackend())
+            Local(held): held.CreateSnapshot(plan, roots, cancellable, progress)
+            Exec(held): held.CreateSnapshot(plan, roots, cancellable, progress)
+            Remote(held): held.CreateSnapshot(plan, roots, cancellable, progress)
+        }
+    }
+
+    fn ListDirectory(self, snapshot String, path String) Result<cells.List<Entry>, values.Fault> {
+        match self.kind {
+            Nothing: .Err(noBackend())
+            Local(held): held.ListDirectory(snapshot, path)
+            Exec(held): held.ListDirectory(snapshot, path)
+            Remote(held): held.ListDirectory(snapshot, path)
+        }
+    }
+
+    /// Finds an entry; the null entry means that the backup does not have it.
+    fn Lookup(self, snapshot String, path String) Result<Entry, values.Fault> {
+        match self.kind {
+            Nothing: .Err(noBackend())
+            Local(held): held.Lookup(snapshot, path)
+            Exec(held): held.Lookup(snapshot, path)
+            Remote(held): held.Lookup(snapshot, path)
+        }
+    }
+
+    /// Returns a plain file or folder with the content of an entry.
+    fn Materialize(self, snapshot String, path String, cancellable streams.Cancellable) Result<String, values.Fault> {
+        match self.kind {
+            Nothing: .Err(noBackend())
+            Local(held): held.Materialize(snapshot, path, cancellable)
+            Exec(held): held.Materialize(snapshot, path, cancellable)
+            Remote(held): held.Materialize(snapshot, path, cancellable)
+        }
+    }
+
+    fn Restore(self, snapshot String, path String, target String, merge bool, cancellable streams.Cancellable) Result<void, values.Fault> {
+        match self.kind {
+            Nothing: .Err(noBackend())
+            Local(held): held.Restore(snapshot, path, target, merge, cancellable)
+            Exec(held): held.Restore(snapshot, path, target, merge, cancellable)
+            Remote(held): held.Restore(snapshot, path, target, merge, cancellable)
+        }
+    }
+
+    fn DeleteSnapshot(self, snapshot String) Result<void, values.Fault> {
+        match self.kind {
+            Nothing: .Err(noBackend())
+            Local(held): held.DeleteSnapshot(snapshot)
+            Exec(held): held.DeleteSnapshot(snapshot)
+            Remote(held): held.DeleteSnapshot(snapshot)
+        }
+    }
+
+    fn Verify(self, snapshot String, cancellable streams.Cancellable, progress ProgressFunc) Result<VerifyResult, values.Fault> {
+        match self.kind {
+            Nothing: .Err(noBackend())
+            Local(held): held.Verify(snapshot, cancellable, progress)
+            Exec(held): held.Verify(snapshot, cancellable, progress)
+            Remote(held): held.Verify(snapshot, cancellable, progress)
+        }
+    }
+
+    fn Stats(self) Result<RepoStats, values.Fault> {
+        match self.kind {
+            Nothing: .Err(noBackend())
+            Local(held): held.Stats()
+            Exec(held): held.Stats()
+            Remote(held): held.Stats()
+        }
+    }
+
+    fn Prune(self, keepLast i32) Result<void, values.Fault> {
+        match self.kind {
+            Local(held): { return held.Prune(keepLast) }
+            Remote(held): { return held.Prune(keepLast) }
+            _: {}
+        }
+        if keepLast <= 0 return .Ok
+        const all = self.ListSnapshots() else fault { return .Err(fault) }
+        for at in range(0, all.Size() - keepLast, 1) {
+            self.DeleteSnapshot(all.At(at).IdValue()) else fault { return .Err(fault) }
+        }
+        .Ok
+    }
+
+    fn AsLocalBackend(self) LocalBackend {
+        match self.kind {
+            Local(held): held.Clone()
+            _: NoLocalBackend()
+        }
+    }
+
+    fn AsExecBackend(self) ExecBackend {
+        match self.kind {
+            Exec(held): held.Clone()
+            _: NoExecBackend()
+        }
+    }
+
+    fn AsRemoteBackend(self) RemoteBackend {
+        match self.kind {
+            Remote(held): held.Clone()
+            _: NoRemoteBackend()
+        }
+    }
+
+    fn IsLocalBackend(self) bool { !self.AsLocalBackend().IsNull() }
+
+    fn IsExecBackend(self) bool { !self.AsExecBackend().IsNull() }
+
+    fn IsRemoteBackend(self) bool { !self.AsRemoteBackend().IsNull() }
+}
+
+fn noBackend() values.Fault { Unavailable(tr("The backup engine failed")) }
+
+fn NoBackend() Backend { Backend { kind = .Nothing } }
+
+struct backendFactory implements cells.Handle<backendFactory> {
+    cell cells.Cell<factoryData>
+
+    fn Clone(self) backendFactory { backendFactory { cell = self.cell.Clone() } }
+
+    fn Same(self, other backendFactory) bool { self.cell.Same(other.cell) }
+
+    fn make(self, argument String) Backend {
+        cells.Read(self.cell, fn(data factoryData) Backend capture(argument) { runFactory(data.run, argument) })
+    }
+}
+
+struct factoryData {
+    run fn(String) Backend
+}
+
+fn runFactory(run fn(String) Backend, argument String) Backend { run(argument) }
+
+@threadlocal
+var backendFactories cells.Map<String, backendFactory> = cells.NullMap<String, backendFactory>()
+
+fn factories() cells.Map<String, backendFactory> {
+    backendFactories.With(fn(value cells.Map<String, backendFactory>) cells.Map<String, backendFactory> { value.Clone() })
+}
+
+fn ensureFactories() void {
+    if !factories().IsNull() return
+    const fresh = cells.TextMap<backendFactory>(fn(value backendFactory) backendFactory { value.Clone() })
+    backendFactories.Edit(fn(&value cells.Map<String, backendFactory>) void capture(fresh) { value = fresh.Clone() })
+    BackendRegistryRegister("local", fn(argument String) Backend { NewLocalBackend().AsBackend() })
+    BackendRegistryRegister("exec", fn(argument String) Backend { NewExecBackend(argument).AsBackend() })
+}
+
+/// Adds an engine under a name of the system configuration.
+fn BackendRegistryRegister(name String, $make fn(String) Backend) void {
+    ensureFactories()
+    factories().Set(strings.Copy(name), backendFactory { cell = cells.NewCell<factoryData>(factoryData { run = make }) })
+}
+
+/// Makes the engine that a line of the configuration names, as name or name:argument.
+fn BackendRegistryCreate(spec String) Result<Backend, values.Fault> {
+    ensureFactories()
+    var name = cells.Strip(spec)
+    var argument = ""
+    const colon = cells.IndexOf(name, ":", 0)
+    if colon > 0 {
+        argument = from(name, colon + 1)
+        name = cells.Substring(name, 0, colon)
+    }
+    if name == "" { name = "local" }
+    const factory = factories().Get(name) else {
+        return .Err(Unsupported(fill("The backup engine %s is not available on this system", name)))
+    }
+    .Ok(factory.make(argument))
+}

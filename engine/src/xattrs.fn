@@ -1,0 +1,130 @@
+package backups.engine
+
+import sinty.appcore
+import sinty.cells
+import sinty.values
+import std.text as strings
+
+extern c fn nativeListAttributes(path String, data *void, length u64) i64 as backups_list_attributes
+extern c fn nativeGetAttribute(path String, name String, data *void, length u64) i64 as backups_get_attribute
+extern c fn nativeSetAttribute(path String, name String, data *void, length u64) i32 as backups_set_attribute
+
+fn listAttributes(path String, room values.Octets) i64 {
+    // SAFETY: the buffer is alive and as large as its size says.
+    unsafe { return nativeListAttributes(path, room.Data(), values.UlongOfI32(room.Size())) }
+}
+
+fn getAttribute(path String, name String, room values.Octets) i64 {
+    // SAFETY: the buffer is alive and as large as its size says.
+    unsafe { return nativeGetAttribute(path, name, room.Data(), values.UlongOfI32(room.Size())) }
+}
+
+fn setAttribute(path String, name String, value values.Octets) bool {
+    // SAFETY: the buffer is alive and as large as its size says.
+    unsafe { return nativeSetAttribute(path, name, value.Data(), values.UlongOfI32(value.Size())) == 0 }
+}
+
+/// The extended attributes of the files of a backup.
+struct XattrSet implements cells.Handle<XattrSet> {
+    table cells.Map<String, appcore.Variant>
+
+    fn Clone(self) XattrSet { XattrSet { table = self.table.Clone() } }
+
+    fn Same(self, other XattrSet) bool { self.table.Same(other.table) }
+
+    fn IsNull(self) bool { self.table.IsNull() }
+
+    fn Size(self) i32 { self.table.Size() }
+
+    fn Add(self, path String, attrs appcore.Variant) void { self.table.Set(strings.Copy(path), attrs.Clone()) }
+
+    fn Lookup(self, path String) appcore.Variant {
+        const found = self.table.Get(path) else { return appcore.NoVariant() }
+        found
+    }
+
+    fn Save(self, file String) Result<void, values.Fault> {
+        const b = appcore.NewVariantBuilder(XattrSetType())
+        for path in self.table.Keys().Items() {
+            const pair = appcore.NewVariants()
+            pair.Add(VariantBytestring(path))
+            pair.Add(self.Lookup(path))
+            b.AddValue(appcore.VariantTuple(pair))
+        }
+        const tmp = file + ".part"
+        const saved = values.WriteFile(tmp, b.End().GetDataAsBytes()) else fault { return .Err(fault) }
+        discard saved
+        if moveFile(tmp, file) != 0 return .Err(Failed(fill("Cannot write the index %s", file)))
+        .Ok
+    }
+}
+
+fn XattrSetType() String { "a(aya(ayay))" }
+
+fn attributesType() String { "a(ayay)" }
+
+fn NewXattrSet() XattrSet { XattrSet { table = cells.TextMap<appcore.Variant>(fn(value appcore.Variant) appcore.Variant { value.Clone() }) } }
+
+fn NoXattrSet() XattrSet { XattrSet { table = cells.NullMap<String, appcore.Variant>() } }
+
+fn XattrSetWanted(name String) bool {
+    startsWith(name, "user.") || name == "system.posix_acl_access" || name == "system.posix_acl_default"
+}
+
+/// Reads the attributes of a file that a backup keeps, no value when there is none.
+fn XattrSetRead(path String) appcore.Variant {
+    const needed = listAttributes(path, values.NewOctets(0))
+    if needed <= 0 return appcore.NoVariant()
+    const names = values.NewOctets(values.IntOfI64(needed))
+    const got = values.IntOfI64(listAttributes(path, names))
+    if got <= 0 return appcore.NoVariant()
+    const b = appcore.NewVariantBuilder(attributesType())
+    var count = 0
+    var start = 0
+    for at in range(0, got, 1) {
+        if names.At(at) != 0 continue
+        const part = names.Slice(start, at)
+        const name = rawText(part, part.Size())
+        start = at + 1
+        if !XattrSetWanted(name) continue
+        const length = getAttribute(path, name, values.NewOctets(0))
+        if length < 0 continue
+        const value = values.NewOctets(values.IntOfI64(length))
+        if length > 0 {
+            const read = getAttribute(path, name, value)
+            if read < 0 continue
+            value.Resize(values.IntOfI64(read))
+        }
+        const pair = appcore.NewVariants()
+        pair.Add(VariantBytestring(name))
+        pair.Add(appcore.VariantFromBytes("ay", value))
+        b.AddValue(appcore.VariantTuple(pair))
+        count = count + 1
+    }
+    if count == 0 return appcore.NoVariant()
+    b.End()
+}
+
+/// Sets the attributes on a file and returns how many could not be set.
+fn XattrSetApply(path String, attrs appcore.Variant) i32 {
+    var failures = 0
+    for at in range(0, attrs.NChildren(), 1) {
+        const item = attrs.GetChildValue(at)
+        const name = BytestringOf(item.GetChildValue(0))
+        if !XattrSetWanted(name) continue
+        if !setAttribute(path, name, item.GetChildValue(1).GetDataAsBytes()) { failures = failures + 1 }
+    }
+    failures
+}
+
+fn XattrSetLoad(file String) XattrSet {
+    const set = NewXattrSet()
+    const data = values.ReadFile(file) else { return set }
+    const v = appcore.VariantFromBytes(XattrSetType(), data)
+    if v.IsNull() return set
+    for at in range(0, v.NChildren(), 1) {
+        const item = v.GetChildValue(at)
+        set.Add(BytestringOf(item.GetChildValue(0)), item.GetChildValue(1))
+    }
+    set
+}

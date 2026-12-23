@@ -1,0 +1,296 @@
+package backups.engine
+
+import sinty.cells
+import sinty.values
+import std.text as strings
+
+extern c fn nativeIndexNew(path String) u64 as backups_index_new
+extern c fn nativeIndexAdd(
+    handle u64,
+    path String,
+    kind u8,
+    mode u32,
+    size u64,
+    mtime i64,
+    digest String,
+    target String
+) void as backups_index_add
+extern c fn nativeIndexAdded(handle u64) u64 as backups_index_added
+extern c fn nativeIndexFinish(handle u64) i32 as backups_index_finish
+extern c fn nativeIndexOpen(path String, &handle u64) i32 as backups_index_open
+extern c fn nativeIndexClose(handle u64) void as backups_index_close
+extern c fn nativeIndexSize(handle u64) i32 as backups_index_size
+extern c fn nativeIndexFind(handle u64, path String) i32 as backups_index_find
+extern c fn nativeIndexFields(
+    handle u64,
+    at i32,
+    &kind u8,
+    &mode u32,
+    &size u64,
+    &mtime i64
+) void as backups_index_fields
+extern c fn nativeIndexText(handle u64, at i32, which i32, &text String) void as backups_index_text
+extern c fn nativeIndexFirst(handle u64, folder String) i32 as backups_index_first
+extern c fn nativeIndexNext(handle u64, at i32) i32 as backups_index_next
+extern c fn nativeDigestsOpen(path String) u64 as backups_digests_open
+extern c fn nativeDigestsNext(handle u64, &digest String) i32 as backups_digests_next
+extern c fn nativeDigestsClose(handle u64) void as backups_digests_close
+
+struct indexWriterData {
+    handle u64
+    file String
+    tmp String
+    count i32
+}
+
+/// Writes the index of a backup entry by entry, without keeping it in memory.
+struct IndexWriter implements cells.Handle<IndexWriter> {
+    cell cells.Cell<indexWriterData>
+
+    fn Clone(self) IndexWriter { IndexWriter { cell = self.cell.Clone() } }
+
+    fn Same(self, other IndexWriter) bool { self.cell.Same(other.cell) }
+
+    fn IsNull(self) bool { self.cell.IsNull() }
+
+    fn Count(self) i32 { cells.Read(self.cell, fn(data indexWriterData) i32 { data.count }) }
+
+    fn Add(self, e Entry) void {
+        self.AddFields(e.Path(), e.Kind(), e.Mode(), e.Size(), e.MtimeNs(), e.Digest(), e.Target())
+    }
+
+    fn AddFields(self, path String, kind EntryKind, mode u32, size u64, mtimeNs i64, digest String, target String) void {
+        self.cell.Edit(
+            fn(&data indexWriterData) void capture(path, kind, mode, size, mtimeNs, digest, target) {
+                if data.handle == 0 return
+                nativeIndexAdd(data.handle, path, kind.ToChar(), mode, size, mtimeNs, digest, target)
+                data.count = data.count + 1
+            }
+        )
+    }
+
+    /// Takes the open file out of the writer and ends it.
+    fn close(self) bool {
+        const handle = cells.Change<indexWriterData, u64>(
+            self.cell,
+            fn(&data indexWriterData) u64 {
+                const none u64 = 0
+                const held = data.handle
+                data.handle = none
+                held
+            }
+        )
+        handle != 0 && nativeIndexFinish(handle) != 0
+    }
+
+    fn Finish(self) Result<void, values.Fault> {
+        const file = cells.Read(self.cell, fn(data indexWriterData) String { strings.Copy(data.file) })
+        const tmp = cells.Read(self.cell, fn(data indexWriterData) String { strings.Copy(data.tmp) })
+        if !self.close() || moveFile(tmp, file) != 0 {
+            removeFile(tmp)
+            return .Err(Failed(fill("Cannot write the index %s", file)))
+        }
+        .Ok
+    }
+
+    fn Abandon(self) void {
+        discard self.close()
+        removeFile(cells.Read(self.cell, fn(data indexWriterData) String { strings.Copy(data.tmp) }))
+    }
+}
+
+fn NoIndexWriter() IndexWriter { IndexWriter { cell = cells.NullCell<indexWriterData>() } }
+
+fn NewIndexWriter(file String) Result<IndexWriter, values.Fault> {
+    const tmp = file + ".part"
+    const handle = nativeIndexNew(tmp)
+    if handle == 0 return .Err(Failed(fill("Cannot write the index %s", file)))
+    .Ok(
+        IndexWriter {
+            cell = cells.NewCell<indexWriterData>(
+                indexWriterData { handle = handle file = strings.Copy(file) tmp = tmp count = 0 }
+            )
+        }
+    )
+}
+
+/// The index file, kept open while an owner is alive.
+struct packedIndex {
+    handle u64
+
+    fn drop(&self) void { nativeIndexClose(self.handle) }
+}
+
+struct snapshotIndexData {
+    entries cells.List<Entry>
+    byPath cells.Map<String, i32>
+    packed Option<packedIndex>
+}
+
+/// The entries of a backup, read from its file as they are asked for, or kept in memory while a new one is made.
+struct SnapshotIndex implements cells.Handle<SnapshotIndex> {
+    cell cells.Cell<snapshotIndexData>
+
+    fn Clone(self) SnapshotIndex { SnapshotIndex { cell = self.cell.Clone() } }
+
+    fn Same(self, other SnapshotIndex) bool { self.cell.Same(other.cell) }
+
+    fn IsNull(self) bool { self.cell.IsNull() }
+
+    fn handle(self) u64 {
+        cells.Read(
+            self.cell,
+            fn(data snapshotIndexData) u64 {
+                match data.packed {
+                    Some(held): held.handle
+                    None: 0
+                }
+            }
+        )
+    }
+
+    fn entries(self) cells.List<Entry> { cells.Read(self.cell, fn(data snapshotIndexData) cells.List<Entry> { data.entries.Clone() }) }
+
+    fn byPath(self) cells.Map<String, i32> { cells.Read(self.cell, fn(data snapshotIndexData) cells.Map<String, i32> { data.byPath.Clone() }) }
+
+    fn Size(self) i32 {
+        const handle = self.handle()
+        if handle != 0 return nativeIndexSize(handle)
+        self.entries().Size()
+    }
+
+    fn Add(self, entry Entry) void {
+        if self.handle() != 0 return
+        self.byPath().Set(entry.Path(), self.entries().Size())
+        self.entries().Add(entry.Clone())
+    }
+
+    fn Lookup(self, path String) Entry {
+        const handle = self.handle()
+        if handle != 0 {
+            const at = nativeIndexFind(handle, path)
+            if at < 0 return NoEntry()
+            return self.At(at)
+        }
+        const at = self.byPath().Get(path) else { return NoEntry() }
+        self.entries().At(at)
+    }
+
+    fn At(self, at i32) Entry {
+        const handle = self.handle()
+        if handle == 0 return self.entries().At(at)
+        var kind u8 = 0
+        var mode u32 = 0
+        var size u64 = 0
+        var mtime i64 = 0
+        nativeIndexFields(handle, at, &kind, &mode, &size, &mtime)
+        const e = NewEntryWith(packedText(handle, at, 0), EntryKindFromChar(kind), mode, size, mtime, packedText(handle, at, 1))
+        e.SetTarget(packedText(handle, at, 2))
+        e
+    }
+
+    fn DigestAt(self, at i32) String {
+        const handle = self.handle()
+        if handle == 0 return self.entries().At(at).Digest()
+        packedText(handle, at, 1)
+    }
+
+    fn PathAt(self, at i32) String {
+        const handle = self.handle()
+        if handle == 0 return self.entries().At(at).Path()
+        packedText(handle, at, 0)
+    }
+
+    /// Lists what is right inside a folder, in the order of the index.
+    fn List(self, dir String) cells.List<Entry> {
+        const result = cells.Handles<Entry>()
+        const handle = self.handle()
+        if handle == 0 {
+            for e in self.entries().Items() {
+                if SnapshotIndexParentOf(e.Path()) == dir { result.Add(e.Clone()) }
+            }
+            return result
+        }
+        var at = nativeIndexFirst(handle, dir)
+        while at >= 0 {
+            result.Add(self.At(at))
+            at = nativeIndexNext(handle, at)
+        }
+        result
+    }
+
+    fn HasDir(self, dir String) bool {
+        if dir == "" return true
+        const e = self.Lookup(dir)
+        !e.IsNull() && e.Kind() == EntryKind.Directory
+    }
+
+    fn Save(self, file String) Result<void, values.Fault> {
+        const writer = NewIndexWriter(file) else fault { return .Err(fault) }
+        for at in range(0, self.Size(), 1) { writer.Add(self.At(at)) }
+        writer.Finish()
+    }
+}
+
+fn packedText(handle u64, at i32, which i32) String {
+    var text = ""
+    nativeIndexText(handle, at, which, &text)
+    text
+}
+
+fn indexWith($packed Option<packedIndex>) SnapshotIndex {
+    SnapshotIndex {
+        cell = cells.NewCell<snapshotIndexData>(
+            snapshotIndexData {
+                entries = cells.Handles<Entry>()
+                byPath = cells.TextMap<i32>(fn(value i32) i32 { value })
+                packed = packed
+            }
+        )
+    }
+}
+
+fn NewSnapshotIndex() SnapshotIndex { indexWith(.None) }
+
+fn NoSnapshotIndex() SnapshotIndex { SnapshotIndex { cell = cells.NullCell<snapshotIndexData>() } }
+
+fn SnapshotIndexParentOf(path String) String {
+    const slash = values.LastIndexOfChar(path, 47, 0)
+    if slash < 0 return ""
+    cells.Substring(path, 0, slash)
+}
+
+fn damagedIndex(file String) values.Fault { Corrupt(fill("The backup index %s is damaged", file)) }
+
+/// Visits the digests of an index file one by one; the visitor stops the walk with an error.
+fn SnapshotIndexEachDigest(file String, visit fn(String) Result<void, values.Fault>) Result<void, values.Fault> {
+    const handle = nativeDigestsOpen(file)
+    if handle == 0 return .Err(damagedIndex(file))
+    var failure Option<values.Fault> = .None
+    while true {
+        var digest = ""
+        const step = nativeDigestsNext(handle, &digest)
+        if step == 0 break
+        if step < 0 {
+            failure = .Some(damagedIndex(file))
+            break
+        }
+        visit(digest) else fault {
+            failure = .Some(fault)
+            break
+        }
+    }
+    nativeDigestsClose(handle)
+    match failure {
+        Some($fault): .Err(fault)
+        None: .Ok
+    }
+}
+
+fn SnapshotIndexLoad(file String) Result<SnapshotIndex, values.Fault> {
+    var handle u64 = 0
+    const code = nativeIndexOpen(file, &handle)
+    if code < 0 return .Err(damagedIndex(file))
+    if code > 0 return .Err(values.NewFault("GLib.FileError.FAILED", file + ": " + errorText(code)))
+    .Ok(indexWith(.Some(packedIndex { handle = handle })))
+}

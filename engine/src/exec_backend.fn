@@ -1,0 +1,335 @@
+package backups.engine
+
+import sinty.cells
+import sinty.jsondoc
+import sinty.platform
+import sinty.streams
+import sinty.values
+import sit.gio as gio
+import std.text as strings
+
+struct execBackendData {
+    adapter String
+    root String
+    cacheDir String
+}
+
+/// An engine that lives in another program, asked through its arguments and JSON answers.
+struct ExecBackend implements cells.Handle<ExecBackend> {
+    cell cells.Cell<execBackendData>
+
+    fn Clone(self) ExecBackend { ExecBackend { cell = self.cell.Clone() } }
+
+    fn Same(self, other ExecBackend) bool { self.cell.Same(other.cell) }
+
+    fn IsNull(self) bool { self.cell.IsNull() }
+
+    fn Id(self) u64 { self.cell.Id() }
+
+    fn AsBackend(self) Backend { Backend { kind = .Exec(self.Clone()) } }
+
+    fn adapter(self) String { cells.Read(self.cell, fn(data execBackendData) String { strings.Copy(data.adapter) }) }
+
+    fn Location(self) String { cells.Read(self.cell, fn(data execBackendData) String { strings.Copy(data.root) }) }
+
+    fn cacheDir(self) String { cells.Read(self.cell, fn(data execBackendData) String { strings.Copy(data.cacheDir) }) }
+
+    fn IdValue(self) String { "exec:" + values.BaseName(self.adapter()) }
+
+    fn SupportsDedup(self) bool { false }
+
+    fn run(self, arguments [String], cancellable streams.Cancellable) Result<String, values.Fault> {
+        const adapter = self.adapter()
+        if adapter == "" || !values.IsExecutable(adapter) {
+            return .Err(Unavailable(fill("The backup engine %s is not installed", adapter)))
+        }
+        const argv = argumentsOf(adapter, cells.TextsOf(arguments))
+        const end = runProgram(argv, true, true, cells.TextTable(), cancellable) else fault { return .Err(fault) }
+        if end.Status == 0 return .Ok(end.Output)
+        const reason = cells.Strip(end.Errors)
+        if end.Status == 2 return .Err(NotFound(reason))
+        .Err(engineFailure(reason))
+    }
+
+    fn ask(self, arguments [String], cancellable streams.Cancellable) Result<jsondoc.Node, values.Fault> {
+        const text = self.run(arguments, cancellable) else fault { return .Err(fault) }
+        parseAnswer(text)
+    }
+
+    fn Open(self, location String) Result<void, values.Fault> {
+        self.cell.Edit(fn(&data execBackendData) void capture(location) { data.root = strings.Copy(location) })
+        const done = self.run(["open", strings.Copy(location)], never()) else fault { return .Err(fault) }
+        discard done
+        .Ok
+    }
+
+    fn ListSnapshots(self) Result<cells.List<SnapshotInfo>, values.Fault> {
+        const node = self.ask(["snapshots", self.Location()], never()) else fault { return .Err(fault) }
+        const list = cells.Handles<SnapshotInfo>()
+        for item in node.GetArray().GetElements().Items() { list.Add(infoFrom(item.GetObject())) }
+        sortSnapshots(list)
+        .Ok(list)
+    }
+
+    fn CreateSnapshot(
+        self,
+        plan BackupPlan,
+        roots cells.List<SourceRoot>,
+        cancellable streams.Cancellable,
+        progress ProgressFunc
+    ) Result<SnapshotInfo, values.Fault> {
+        const b = jsondoc.NewBuilder()
+        b.BeginArray()
+        for r in roots.Items() {
+            b.BeginObject()
+            b.SetMemberName("path")
+            b.AddStringValue(r.Path())
+            b.SetMemberName("prefix")
+            b.AddStringValue(r.Prefix())
+            b.SetMemberName("exclude")
+            b.BeginArray()
+            const exclusions = r.Exclusions()
+            if !exclusions.IsNull() {
+                for p in exclusions.Patterns().Items() { b.AddStringValue(p) }
+            }
+            b.EndArray()
+            b.EndObject()
+        }
+        b.EndArray()
+        const request = joined(values.TemporaryDirectory(), "singularity-backups-" + values.NewUuid() + ".json")
+        writePrivate(request, jsondoc.ToString(b.GetRoot(), false)) else fault { return .Err(fault) }
+        const made = self.runBackup(plan, request, cancellable, progress)
+        removeFile(request)
+        made
+    }
+
+    fn runBackup(self, plan BackupPlan, request String, cancellable streams.Cancellable, progress ProgressFunc) Result<SnapshotInfo, values.Fault> {
+        const argv = cells.TextsOf([self.adapter(), "backup", self.Location(), strings.Copy(request), plan.Label()])
+        const process = streams.NewSubprocess(argv, streams.StdoutPipe() + streams.StderrPipe()) else fault { return .Err(fault) }
+        const lines = process.StdoutPipe()
+        var result = NoSnapshotInfo()
+        while true {
+            const line = lines.ReadLine(cancellable) else fault {
+                if !isCancelledFault(fault) return .Err(fault)
+                process.ForceExit()
+                return .Err(Cancelled(tr("The backup was cancelled")))
+            }
+            const text = line else { break }
+            if startsWith(text, "progress ") {
+                const parts = cells.Split(from(text, 9), " ", 2)
+                progress.Call(clampShare(values.ParseReal(parts.At(0))), "copying", parts.At(1) if parts.Size() > 1 else "")
+                continue
+            }
+            if startsWith(text, "snapshot ") {
+                const node = parseAnswer(from(text, 9)) else fault { return .Err(fault) }
+                result = infoFrom(node.GetObject())
+            }
+        }
+        if cancellable.IsCancelled() {
+            process.ForceExit()
+            return .Err(Cancelled(tr("The backup was cancelled")))
+        }
+        const waited = process.Wait(never()) else fault { return .Err(fault) }
+        discard waited
+        if !process.Successful() || result.IsNull() {
+            const errors = process.StderrPipe().ReadToEnd(never()) else { return .Err(engineFailure("")) }
+            return .Err(engineFailure(cells.Strip(errors.Text())))
+        }
+        const all = self.ListSnapshots() else fault { return .Err(fault) }
+        const doomed = RetentionDoomed(all, plan.Retention(), plan.KeepLast(), platform.DateTimeNowUtc().ToUnix(), platform.TimeZoneLocal())
+        for d in doomed.Items() {
+            if d == result.IdValue() continue
+            self.DeleteSnapshot(d) else fault { return .Err(fault) }
+        }
+        .Ok(result)
+    }
+
+    fn rawList(self, snapshot String, path String) Result<cells.List<Entry>, values.Fault> {
+        const node = self.ask(["ls", self.Location(), strings.Copy(snapshot), strings.Copy(path)], never()) else fault { return .Err(fault) }
+        const list = cells.Handles<Entry>()
+        for item in node.GetArray().GetElements().Items() { list.Add(entryFrom(item.GetObject())) }
+        .Ok(list)
+    }
+
+    fn ListDirectory(self, snapshot String, path String) Result<cells.List<Entry>, values.Fault> {
+        const current = self.rawList(snapshot, path) else fault { return .Err(fault) }
+        const all = self.ListSnapshots() else fault { return .Err(fault) }
+        var previous = ""
+        for at in range(1, all.Size(), 1) {
+            if all.At(at).IdValue() == snapshot { previous = all.At(at - 1).IdValue() }
+        }
+        if previous == "" {
+            for e in current.Items() { e.SetOrigin(snapshot) }
+            return .Ok(current)
+        }
+        const before = cells.TextMap<Entry>(fn(value Entry) Entry { value.Clone() })
+        match self.rawList(previous, path) {
+            Ok(list): {
+                for e in list.Items() { before.Set(e.Path(), e.Clone()) }
+            }
+            Err(fault): {
+                if !IsBackupError(fault, "NOT_FOUND") return .Err(fault.Clone())
+            }
+        }
+        const seen = cells.TextSet()
+        for e in current.Items() {
+            e.SetOrigin(snapshot)
+            discard seen.Add(e.Path())
+            const old = before.Get(e.Path()) else {
+                e.SetChange(Change.Added)
+                continue
+            }
+            if !old.SameContent(e) { e.SetChange(Change.Changed) }
+        }
+        for key in before.Keys().Items() {
+            if seen.Has(key) continue
+            const gone = before.At(key)
+            gone.SetChange(Change.Removed)
+            gone.SetOrigin(previous)
+            current.Add(gone)
+        }
+        .Ok(current)
+    }
+
+    fn Lookup(self, snapshot String, path String) Result<Entry, values.Fault> {
+        const node = self.ask(["stat", self.Location(), strings.Copy(snapshot), strings.Copy(path)], never()) else fault {
+            if IsBackupError(fault, "NOT_FOUND") return .Ok(NoEntry())
+            return .Err(fault)
+        }
+        const e = entryFrom(node.GetObject())
+        e.SetOrigin(snapshot)
+        .Ok(e)
+    }
+
+    fn Materialize(self, snapshot String, path String, cancellable streams.Cancellable) Result<String, values.Fault> {
+        const dest = joined3(self.cacheDir(), snapshot, path)
+        if values.FileExists(dest) return .Ok(dest)
+        discard makeFolders(values.DirectoryName(dest), 448)
+        const done = self.run(
+            ["extract", self.Location(), strings.Copy(snapshot), strings.Copy(path), strings.Copy(dest)],
+            cancellable
+        ) else fault { return .Err(fault) }
+        discard done
+        .Ok(dest)
+    }
+
+    fn Restore(self, snapshot String, path String, target String, merge bool, cancellable streams.Cancellable) Result<void, values.Fault> {
+        const how = "merge" if merge else "new"
+        const done = self.run(
+            ["restore", self.Location(), strings.Copy(snapshot), strings.Copy(path), strings.Copy(target), how],
+            cancellable
+        ) else fault { return .Err(fault) }
+        discard done
+        .Ok
+    }
+
+    fn DeleteSnapshot(self, snapshot String) Result<void, values.Fault> {
+        const done = self.run(["forget", self.Location(), strings.Copy(snapshot)], never()) else fault { return .Err(fault) }
+        discard done
+        .Ok
+    }
+
+    fn Verify(self, snapshot String, cancellable streams.Cancellable, progress ProgressFunc) Result<VerifyResult, values.Fault> {
+        discard progress
+        const node = self.ask(["check", self.Location(), strings.Copy(snapshot)], cancellable) else fault { return .Err(fault) }
+        const o = node.GetObject()
+        const r = NewVerifyResult()
+        r.SetChecked(values.UlongOfI64(o.GetIntMemberWithDefault("checked", 0)))
+        r.SetDamaged(memberTexts(o, "damaged"))
+        r.SetMissing(memberTexts(o, "missing"))
+        .Ok(r)
+    }
+
+    fn Stats(self) Result<RepoStats, values.Fault> {
+        const node = self.ask(["stats", self.Location()], never()) else fault { return .Err(fault) }
+        const o = node.GetObject()
+        const s = NewRepoStats()
+        s.SetUsed(values.UlongOfI64(o.GetIntMemberWithDefault("used", 0)))
+        s.SetFree(values.UlongOfI64(o.GetIntMemberWithDefault("free", 0)))
+        s.SetCapacity(values.UlongOfI64(o.GetIntMemberWithDefault("capacity", 0)))
+        s.SetLinks(false)
+        .Ok(s)
+    }
+}
+
+fn NoExecBackend() ExecBackend { ExecBackend { cell = cells.NullCell<execBackendData>() } }
+
+fn NewExecBackend(adapter String) ExecBackend {
+    ExecBackend {
+        cell = cells.NewCell<execBackendData>(
+            execBackendData {
+                adapter = strings.Copy(adapter)
+                root = ""
+                cacheDir = joined3(values.UserCacheDirectory(), "singularity-backups", "extract")
+            }
+        )
+    }
+}
+
+fn engineFailure(reason String) values.Fault { Failed(reason if reason != "" else tr("The backup engine failed")) }
+
+fn parseAnswer(text String) Result<jsondoc.Node, values.Fault> {
+    const node = jsondoc.FromText(text) else fault { return .Err(fault) }
+    if node.IsNull() return .Err(Corrupt(tr("The backup engine returned no data")))
+    .Ok(node)
+}
+
+/// Writes a text to a new file that only the user can read.
+fn writePrivate(path String, content String) Result<void, values.Fault> {
+    const written = values.WriteFile(path, values.OctetsOfText(content)) else fault { return .Err(fault) }
+    discard written
+    setMode(path, 384)
+    .Ok
+}
+
+fn clampShare(value f64) f64 {
+    if value < 0.0 return 0.0
+    if value > 1.0 return 1.0
+    value
+}
+
+/// Reads a list of texts from a member, empty when there is none.
+fn memberTexts(o jsondoc.Object, member String) cells.List<String> {
+    const result = cells.Texts()
+    if !o.HasMember(member) return result
+    for item in o.GetArrayMember(member).GetElements().Items() { result.Add(item.Text()) }
+    result
+}
+
+fn entryFrom(o jsondoc.Object) Entry {
+    const kind = EntryKindParse(o.GetStringMemberWithDefault("kind", "file"))
+    const usual i64 = 493 if kind == EntryKind.Directory else 420
+    const e = NewEntryWith(
+        o.GetStringMemberWithDefault("path", ""),
+        kind,
+        values.UintOfI64(o.GetIntMemberWithDefault("mode", usual)),
+        values.UlongOfI64(o.GetIntMemberWithDefault("size", 0)),
+        o.GetIntMemberWithDefault("mtime", 0) * 1000000000,
+        o.GetStringMemberWithDefault("digest", "")
+    )
+    e.SetTarget(o.GetStringMemberWithDefault("target", ""))
+    e
+}
+
+fn infoFrom(o jsondoc.Object) SnapshotInfo {
+    const s = NewSnapshotInfo()
+    s.SetIdValue(o.GetStringMemberWithDefault("id", ""))
+    s.SetCreated(o.GetIntMemberWithDefault("created", ParseSnapshotId(s.IdValue())))
+    s.SetLabel(o.GetStringMemberWithDefault("label", ""))
+    s.SetFiles(values.UlongOfI64(o.GetIntMemberWithDefault("files", 0)))
+    s.SetBytes(values.UlongOfI64(o.GetIntMemberWithDefault("bytes", 0)))
+    s.SetAddedBytes(values.UlongOfI64(o.GetIntMemberWithDefault("added-bytes", 0)))
+    s.SetHost(o.GetStringMemberWithDefault("host", ""))
+    s
+}
+
+/// Orders backups from the oldest to the newest.
+fn sortSnapshots(list cells.List<SnapshotInfo>) void {
+    list.Sort(
+        fn(a SnapshotInfo, b SnapshotInfo) i32 {
+            const order = cells.CompareLongs(a.Created(), b.Created())
+            if order != 0 return order
+            cells.CompareTexts(a.IdValue(), b.IdValue())
+        }
+    )
+}

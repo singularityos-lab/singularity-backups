@@ -1,0 +1,119 @@
+package backups.engine
+
+import sinty.cells
+import sinty.streams
+import sinty.values
+import std.text as strings
+
+extern c fn nativePumpOpen(
+    source String,
+    follow i32,
+    target String,
+    exclusive i32,
+    kind i32,
+    keys u64,
+    &stage i32,
+    &code i32
+) u64 as backups_pump_open
+extern c fn nativePumpResume(handle u64, target String, size u64) i64 as backups_pump_resume
+extern c fn nativePumpCreate(handle u64, target String) i32 as backups_pump_create
+extern c fn nativePumpStep(handle u64, &stage i32, &code i32) i64 as backups_pump_step
+extern c fn nativePumpDone(handle u64) i32 as backups_pump_done
+extern c fn nativePumpMode(handle u64, mode u32) i32 as backups_pump_mode
+extern c fn nativePumpMtime(handle u64, moment i64) i32 as backups_pump_mtime
+extern c fn nativePumpSync(handle u64) i32 as backups_pump_sync
+extern c fn nativePumpClose(handle u64, &digest String) void as backups_pump_close
+
+fn pumpPlain() i32 { 0 }
+
+fn pumpSeal() i32 { 1 }
+
+fn pumpUnseal() i32 { 2 }
+
+fn pumpReadFailed() i32 { 1 }
+
+fn pumpWriteFailed() i32 { 2 }
+
+fn pumpDamaged() i32 { 3 }
+
+fn pumpCancelled() i32 { 4 }
+
+/// Where a copy failed, with the errno.
+struct pumpTrouble {
+    Stage i32
+    Code i32
+}
+
+/// Called with the bytes that went by since the last time.
+struct SealStep implements cells.Handle<SealStep> {
+    cell cells.Cell<stepData>
+
+    fn Clone(self) SealStep { SealStep { cell = self.cell.Clone() } }
+
+    fn Same(self, other SealStep) bool { self.cell.Same(other.cell) }
+
+    fn IsNull(self) bool { self.cell.IsNull() }
+
+    fn Call(self, bytes u64) void {
+        if self.IsNull() return
+        self.cell.With(fn(data stepData) void capture(bytes) { runStep(data.run, bytes) })
+    }
+}
+
+struct stepData {
+    run fn(u64) void
+}
+
+fn runStep(run fn(u64) void, bytes u64) void { run(bytes) }
+
+fn NewSealStep($run fn(u64) void) SealStep { SealStep { cell = cells.NewCell<stepData>(stepData { run = run }) } }
+
+fn NoSealStep() SealStep { SealStep { cell = cells.NullCell<stepData>() } }
+
+/// A file being read, hashed and written somewhere piece by piece.
+struct filePump {
+    handle u64
+
+    /// Closes the files and gives the digest of the plain bytes.
+    fn Close(self) String {
+        var digest = ""
+        nativePumpClose(self.handle, &digest)
+        digest
+    }
+}
+
+struct pumpPiece {
+    Bytes i64
+    Stage i32
+    Code i32
+}
+
+fn openPump(source String, follow bool, target String, exclusive bool, kind i32, keys u64) Result<filePump, pumpTrouble> {
+    var stage i32 = 0
+    var code i32 = 0
+    const handle = nativePumpOpen(source, 1 if follow else 0, target, 1 if exclusive else 0, kind, keys, &stage, &code)
+    if handle == 0 return .Err(pumpTrouble { Stage = stage Code = code })
+    .Ok(filePump { handle = handle })
+}
+
+fn stepPump(handle u64) pumpPiece {
+    var stage i32 = 0
+    var code i32 = 0
+    const bytes = nativePumpStep(handle, &stage, &code)
+    pumpPiece { Bytes = bytes Stage = stage Code = code }
+}
+
+/// Moves the rest of the file. Large files go on another thread, small ones are done at once.
+fn runPump(pump filePump, cancellable streams.Cancellable, step SealStep) Option<pumpTrouble> {
+    const handle = pump.handle
+    var large = false
+    while nativePumpDone(handle) == 0 {
+        if cancellable.IsCancelled() return .Some(pumpTrouble { Stage = pumpCancelled() Code = 0 })
+        const piece = offload<pumpPiece>(fn() pumpPiece capture(handle) { stepPump(handle) }) if large else stepPump(handle)
+        if piece.Bytes < 0 return .Some(pumpTrouble { Stage = piece.Stage Code = piece.Code })
+        if piece.Bytes == 0 && nativePumpDone(handle) != 0 break
+        large = piece.Bytes >= 1048576
+        step.Call(values.UlongOfI64(piece.Bytes))
+    }
+    .None
+}

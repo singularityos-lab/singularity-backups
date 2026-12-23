@@ -1,0 +1,131 @@
+package backups.engine
+
+import sinty.cells
+import sinty.i18n
+import sinty.streams
+import sinty.values
+import sit.gio as gio
+import std.format
+import std.text as strings
+
+enum ConflictPolicy {
+    Replace
+    KeepBoth
+    Skip
+}
+
+fn ConflictPolicyParse(text String) ConflictPolicy {
+    if text == "replace" return ConflictPolicy.Replace
+    if text == "skip" return ConflictPolicy.Skip
+    ConflictPolicy.KeepBoth
+}
+
+/// Brings files of a backup back into the home folder or another one.
+struct Restorer {
+    backend Backend
+    home String
+
+    fn DestinationFor(self, homeRelative String, targetDir String) String {
+        if targetDir != "" return joined(targetDir, values.BaseName(homeRelative))
+        if homeRelative == "" return strings.Copy(self.home)
+        joined(self.home, homeRelative)
+    }
+
+    fn Conflicts(self, paths cells.List<String>, targetDir String) cells.List<String> {
+        const found = cells.Texts()
+        for path in paths.Items() {
+            const dest = self.DestinationFor(path, targetDir)
+            if present(dest) { found.Add(dest) }
+        }
+        found
+    }
+
+    fn Restore(
+        self,
+        snapshot String,
+        paths cells.List<String>,
+        targetDir String,
+        policy ConflictPolicy,
+        cancellable streams.Cancellable
+    ) Result<cells.List<String>, values.Fault> {
+        const restored = cells.Texts()
+        var failed = 0
+        for path in paths.Items() {
+            const tree = RestorerToTree(path)
+            const entry = self.backend.Lookup(snapshot, tree) else fault { return .Err(fault) }
+            if entry.IsNull() {
+                failed = failed + 1
+                continue
+            }
+            var dest = self.DestinationFor(path, targetDir)
+            if present(dest) {
+                if policy == ConflictPolicy.Skip continue
+                if policy == ConflictPolicy.Replace {
+                    moveAside(dest) else fault { return .Err(fault) }
+                } else {
+                    dest = RestorerUniqueName(dest)
+                }
+            }
+            discard makeFolders(values.DirectoryName(dest), 493)
+            match self.backend.Restore(snapshot, tree, dest, false, cancellable) {
+                Ok: restored.Add(strings.Copy(dest))
+                Err(fault): {
+                    if IsBackupError(fault, "CANCELLED") return .Err(fault.Clone())
+                    failed = failed + 1
+                }
+            }
+        }
+        if failed > 0 && restored.Size() == 0 return .Err(notRestored(failed))
+        .Ok(restored)
+    }
+}
+
+/// The error for a number of items that did not come back.
+fn notRestored(count i32) values.Fault {
+    Failed(i18n.Fill1(i18n.TrNIn("singularity-backups", "%d item could not be restored", "%d items could not be restored", count), format.I32(count)))
+}
+
+fn NewRestorer(backend Backend, home String) Restorer { Restorer { backend = backend.Clone() home = strings.Copy(home) } }
+
+fn RestorerHomePrefix() String { "userdata" }
+
+fn RestorerToTree(homeRelative String) String {
+    var p = strings.Copy(homeRelative)
+    while startsWith(p, "/") { p = from(p, 1) }
+    p = withoutLastSlash(p)
+    if p == "" return RestorerHomePrefix()
+    RestorerHomePrefix() + "/" + p
+}
+
+fn RestorerFromTree(treePath String) String {
+    if treePath == RestorerHomePrefix() return ""
+    if startsWith(treePath, RestorerHomePrefix() + "/") return from(treePath, cells.Length(RestorerHomePrefix()) + 1)
+    strings.Copy(treePath)
+}
+
+/// Returns a free name near the wanted one.
+fn RestorerUniqueName(dest String) String {
+    const dir = values.DirectoryName(dest)
+    const name = values.BaseName(dest)
+    const dot = cells.LastIndexOf(name, ".")
+    const split = dot > 0 && cells.Length(name) - dot <= 8
+    const stem = cells.Substring(name, 0, dot) if split else strings.Copy(name)
+    const ext = from(name, dot) if split else ""
+    for number in range(1, 1000, 1) {
+        const mark = tr("restored") if number == 1 else tr("restored") + " " + format.I32(number)
+        const full = joined(dir, stem + " (" + mark + ")" + ext)
+        if !present(full) return full
+    }
+    joined(dir, stem + "." + values.NewUuid() + ext)
+}
+
+/// Puts what is at the path in the trash, or gives it another name where there is no trash.
+fn moveAside(dest String) Result<void, values.Fault> {
+    match gio.FileTrash(dest) {
+        Ok: { return .Ok }
+        Err(_): {}
+    }
+    const aside = cells.Replace(RestorerUniqueName(dest), tr("restored"), tr("replaced"))
+    if moveFile(dest, aside) != 0 return .Err(Failed(fill("Cannot move %s out of the way", dest)))
+    .Ok
+}

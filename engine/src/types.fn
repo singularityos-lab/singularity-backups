@@ -1,0 +1,672 @@
+package backups.engine
+
+import sinty.appcore
+import sinty.cells
+import sinty.platform
+import sinty.values
+import sit.gio
+import std.text as strings
+
+enum EntryKind {
+    File
+    Directory
+    Symlink
+}
+
+methods EntryKind {
+    fn Value(self) i32 {
+        match self {
+            File: 0
+            Directory: 1
+            Symlink: 2
+        }
+    }
+
+    fn ToChar(self) u8 {
+        match self {
+            Directory: 100
+            Symlink: 108
+            _: 102
+        }
+    }
+
+    fn ToString(self) String {
+        match self {
+            Directory: "directory"
+            Symlink: "symlink"
+            _: "file"
+        }
+    }
+}
+
+/// Returns the value with a number, or the first one.
+fn EntryKindOf(value i32) EntryKind {
+    if value == 1 return EntryKind.Directory
+    if value == 2 return EntryKind.Symlink
+    EntryKind.File
+}
+
+fn EntryKindFromChar(c u8) EntryKind {
+    if c == 100 return EntryKind.Directory
+    if c == 108 return EntryKind.Symlink
+    return EntryKind.File
+}
+
+fn EntryKindParse(text String) EntryKind {
+    if text == "directory" || text == "dir" || text == "d" return EntryKind.Directory
+    if text == "symlink" || text == "link" || text == "l" return EntryKind.Symlink
+    return EntryKind.File
+}
+
+enum Change {
+    None
+    Added
+    Changed
+    Removed
+    Contains
+}
+
+methods Change {
+    fn Value(self) i32 {
+        match self {
+            None: 0
+            Added: 1
+            Changed: 2
+            Removed: 3
+            Contains: 4
+        }
+    }
+
+    fn ToString(self) String {
+        match self {
+            Added: "added"
+            Changed: "changed"
+            Removed: "removed"
+            Contains: "contains"
+            _: "none"
+        }
+    }
+}
+
+/// Returns the value with a number, or the first one.
+fn ChangeOf(value i32) Change {
+    if value == 1 return Change.Added
+    if value == 2 return Change.Changed
+    if value == 3 return Change.Removed
+    if value == 4 return Change.Contains
+    Change.None
+}
+
+fn ChangeParse(text String) Change {
+    if text == "added" return Change.Added
+    if text == "changed" return Change.Changed
+    if text == "removed" return Change.Removed
+    if text == "contains" return Change.Contains
+    return Change.None
+}
+
+struct progressFuncData {
+    run fn(f64, String, String) void
+}
+
+struct ProgressFunc implements cells.Handle<ProgressFunc> {
+    cell cells.Cell<progressFuncData>
+
+    fn Clone(self) ProgressFunc { ProgressFunc { cell = self.cell.Clone() } }
+
+    fn Same(self, other ProgressFunc) bool { self.cell.Same(other.cell) }
+
+    fn IsNull(self) bool { self.cell.IsNull() }
+
+    fn Id(self) u64 { self.cell.Id() }
+
+    fn Call(self, fraction f64, phase String, item String) void { self.cell.With(fn(data progressFuncData) void capture(fraction, phase, item) { runProgressFunc(data.run, fraction, phase, item) }) }
+}
+
+fn NoProgressFunc() ProgressFunc { ProgressFunc { cell = cells.NullCell<progressFuncData>() } }
+
+fn NewProgressFunc($run fn(f64, String, String) void) ProgressFunc { ProgressFunc { cell = cells.NewCell<progressFuncData>(progressFuncData { run = run }) } }
+
+fn runProgressFunc(call fn(f64, String, String) void, fraction f64, phase String, item String) void { call(fraction, phase, item) }
+
+struct entryData {
+    path String
+    kind EntryKind
+    mode u32
+    size u64
+    mtimeNs i64
+    digest String
+    target String
+    change Change
+    origin String
+}
+
+struct Entry implements cells.Handle<Entry> {
+    cell cells.Cell<entryData>
+
+    fn Clone(self) Entry { Entry { cell = self.cell.Clone() } }
+
+    fn Same(self, other Entry) bool { self.cell.Same(other.cell) }
+
+    fn IsNull(self) bool { self.cell.IsNull() }
+
+    fn Id(self) u64 { self.cell.Id() }
+
+    fn Path(self) String { cells.Read(self.cell, fn(data entryData) String { strings.Copy(data.path) }) }
+
+    fn SetPath(self, value String) void { self.cell.Edit(fn(&data entryData) void capture(value) { data.path = strings.Copy(value) }) }
+
+    fn Kind(self) EntryKind { cells.Read(self.cell, fn(data entryData) EntryKind { data.kind }) }
+
+    fn SetKind(self, value EntryKind) void { self.cell.Edit(fn(&data entryData) void capture(value) { data.kind = value }) }
+
+    fn Mode(self) u32 { cells.Read(self.cell, fn(data entryData) u32 { data.mode }) }
+
+    fn SetMode(self, value u32) void { self.cell.Edit(fn(&data entryData) void capture(value) { data.mode = value }) }
+
+    fn Size(self) u64 { cells.Read(self.cell, fn(data entryData) u64 { data.size }) }
+
+    fn SetSize(self, value u64) void { self.cell.Edit(fn(&data entryData) void capture(value) { data.size = value }) }
+
+    fn MtimeNs(self) i64 { cells.Read(self.cell, fn(data entryData) i64 { data.mtimeNs }) }
+
+    fn SetMtimeNs(self, value i64) void { self.cell.Edit(fn(&data entryData) void capture(value) { data.mtimeNs = value }) }
+
+    fn Digest(self) String { cells.Read(self.cell, fn(data entryData) String { strings.Copy(data.digest) }) }
+
+    fn SetDigest(self, value String) void { self.cell.Edit(fn(&data entryData) void capture(value) { data.digest = strings.Copy(value) }) }
+
+    fn Target(self) String { cells.Read(self.cell, fn(data entryData) String { strings.Copy(data.target) }) }
+
+    fn SetTarget(self, value String) void { self.cell.Edit(fn(&data entryData) void capture(value) { data.target = strings.Copy(value) }) }
+
+    fn Change(self) Change { cells.Read(self.cell, fn(data entryData) Change { data.change }) }
+
+    fn SetChange(self, value Change) void { self.cell.Edit(fn(&data entryData) void capture(value) { data.change = value }) }
+
+    fn Origin(self) String { cells.Read(self.cell, fn(data entryData) String { strings.Copy(data.origin) }) }
+
+    fn SetOrigin(self, value String) void { self.cell.Edit(fn(&data entryData) void capture(value) { data.origin = strings.Copy(value) }) }
+
+    fn Name(self) String {
+        return values.BaseName(self.Path())
+    }
+
+    fn DisplayName(self) String {
+        return values.ValidText(self.Name())
+    }
+
+    fn MtimeSeconds(self) i64 {
+        return self.MtimeNs() / 1000000000
+    }
+
+    fn SameContent(self, other Entry) bool {
+        if self.Kind() != other.Kind() return false
+        if self.Kind() == EntryKind.Directory return true
+        if self.Kind() == EntryKind.Symlink return self.Target() == other.Target()
+        if self.Digest() != "" && other.Digest() != "" return self.Digest() == other.Digest() && self.Size() == other.Size()
+        return self.Size() == other.Size() && self.MtimeNs() == other.MtimeNs()
+    }
+
+    fn Copy(self) Entry {
+        const e = NewEntryWith(self.Path(), self.Kind(), self.Mode(), self.Size(), self.MtimeNs(), self.Digest())
+        e.SetTarget(self.Target())
+        e.SetChange(self.Change())
+        e.SetOrigin(self.Origin())
+        return e
+    }
+
+    fn ToVariant(self) appcore.Variant {
+        const b = appcore.NewVariantBuilder("a{sv}")
+        b.AddEntry(appcore.VariantString("path"), appcore.VariantVariant(VariantBytestring(self.Path())))
+        b.AddEntry(appcore.VariantString("name"), appcore.VariantVariant(appcore.VariantString(self.DisplayName())))
+        b.AddEntry(appcore.VariantString("kind"), appcore.VariantVariant(appcore.VariantString(self.Kind().ToString())))
+        b.AddEntry(appcore.VariantString("mode"), appcore.VariantVariant(appcore.VariantUint32(self.Mode())))
+        b.AddEntry(appcore.VariantString("size"), appcore.VariantVariant(appcore.VariantUint64(self.Size())))
+        b.AddEntry(appcore.VariantString("mtime"), appcore.VariantVariant(appcore.VariantInt64(self.MtimeSeconds())))
+        b.AddEntry(appcore.VariantString("digest"), appcore.VariantVariant(appcore.VariantString(self.Digest())))
+        b.AddEntry(appcore.VariantString("target"), appcore.VariantVariant(VariantBytestring(self.Target())))
+        b.AddEntry(appcore.VariantString("change"), appcore.VariantVariant(appcore.VariantString(self.Change().ToString())))
+        b.AddEntry(appcore.VariantString("origin"), appcore.VariantVariant(appcore.VariantString(self.Origin())))
+        return b.End()
+    }
+}
+
+fn NoEntry() Entry { Entry { cell = cells.NullCell<entryData>() } }
+
+fn entryFields() entryData {
+    entryData {
+        path = ""
+        kind = EntryKind.File
+        mode = 420
+        size = 0
+        mtimeNs = 0
+        digest = ""
+        target = ""
+        change = Change.None
+        origin = ""
+    }
+}
+
+fn freshEntry() Entry {
+    Entry { cell = cells.NewCell(entryFields()) }
+}
+
+fn NewEntryWith(path String, kind EntryKind, mode u32, size u64, mtimeNs i64, digest String) Entry {
+    const made = freshEntry()
+    made.SetPath(strings.Copy(path))
+    made.SetKind(kind)
+    made.SetMode(mode)
+    made.SetSize(size)
+    made.SetMtimeNs(mtimeNs)
+    made.SetDigest(strings.Copy(digest))
+    made
+}
+
+fn NewEntry() Entry { freshEntry() }
+
+fn EntryFromVariant(v appcore.Variant) Entry {
+    const e = NewEntry()
+    const d = appcore.NewVariantDict(v)
+    const path = d.LookupValue("path", "ay")
+    if !path.IsNull() { e.SetPath(BytestringOf(path)) }
+    const kind = d.LookupValue("kind", "s")
+    if !kind.IsNull() { e.SetKind(EntryKindParse(kind.GetString())) }
+    const mode = d.LookupValue("mode", "u")
+    if !mode.IsNull() { e.SetMode(mode.GetUint32()) }
+    const size = d.LookupValue("size", "t")
+    if !size.IsNull() { e.SetSize(size.GetUint64()) }
+    const mtime = d.LookupValue("mtime", "x")
+    if !mtime.IsNull() { e.SetMtimeNs(mtime.GetInt64() * 1000000000) }
+    const digest = d.LookupValue("digest", "s")
+    if !digest.IsNull() { e.SetDigest(digest.GetString()) }
+    const target = d.LookupValue("target", "ay")
+    if !target.IsNull() { e.SetTarget(BytestringOf(target)) }
+    const change = d.LookupValue("change", "s")
+    if !change.IsNull() { e.SetChange(ChangeParse(change.GetString())) }
+    const origin = d.LookupValue("origin", "s")
+    if !origin.IsNull() { e.SetOrigin(origin.GetString()) }
+    e
+}
+
+/// Makes the byte array of a text with a zero at its end, for names that need not be UTF-8.
+fn VariantBytestring(value String) appcore.Variant {
+    const data = values.NewOctets(0)
+    data.AddText(value)
+    data.Add(0)
+    appcore.VariantFromBytes("ay", data)
+}
+
+/// Reads such a byte array; one without its zero counts as empty.
+fn BytestringOf(value appcore.Variant) String {
+    const data = value.GetDataAsBytes()
+    const size = data.Size()
+    if size == 0 || data.At(size - 1) != 0 return ""
+    var length = 0
+    while data.At(length) != 0 { length = length + 1 }
+    rawText(data, length)
+}
+
+struct snapshotInfoData {
+    id String
+    created i64
+    label String
+    files u64
+    bytes u64
+    addedBytes u64
+    addedFiles u64
+    providers cells.List<String>
+    warnings cells.List<String>
+    host String
+}
+
+struct SnapshotInfo implements cells.Handle<SnapshotInfo> {
+    cell cells.Cell<snapshotInfoData>
+
+    fn Clone(self) SnapshotInfo { SnapshotInfo { cell = self.cell.Clone() } }
+
+    fn Same(self, other SnapshotInfo) bool { self.cell.Same(other.cell) }
+
+    fn IsNull(self) bool { self.cell.IsNull() }
+
+    fn Id(self) u64 { self.cell.Id() }
+
+    fn IdValue(self) String { cells.Read(self.cell, fn(data snapshotInfoData) String { strings.Copy(data.id) }) }
+
+    fn SetIdValue(self, value String) void { self.cell.Edit(fn(&data snapshotInfoData) void capture(value) { data.id = strings.Copy(value) }) }
+
+    fn Created(self) i64 { cells.Read(self.cell, fn(data snapshotInfoData) i64 { data.created }) }
+
+    fn SetCreated(self, value i64) void { self.cell.Edit(fn(&data snapshotInfoData) void capture(value) { data.created = value }) }
+
+    fn Label(self) String { cells.Read(self.cell, fn(data snapshotInfoData) String { strings.Copy(data.label) }) }
+
+    fn SetLabel(self, value String) void { self.cell.Edit(fn(&data snapshotInfoData) void capture(value) { data.label = strings.Copy(value) }) }
+
+    fn Files(self) u64 { cells.Read(self.cell, fn(data snapshotInfoData) u64 { data.files }) }
+
+    fn SetFiles(self, value u64) void { self.cell.Edit(fn(&data snapshotInfoData) void capture(value) { data.files = value }) }
+
+    fn Bytes(self) u64 { cells.Read(self.cell, fn(data snapshotInfoData) u64 { data.bytes }) }
+
+    fn SetBytes(self, value u64) void { self.cell.Edit(fn(&data snapshotInfoData) void capture(value) { data.bytes = value }) }
+
+    fn AddedBytes(self) u64 { cells.Read(self.cell, fn(data snapshotInfoData) u64 { data.addedBytes }) }
+
+    fn SetAddedBytes(self, value u64) void { self.cell.Edit(fn(&data snapshotInfoData) void capture(value) { data.addedBytes = value }) }
+
+    fn AddedFiles(self) u64 { cells.Read(self.cell, fn(data snapshotInfoData) u64 { data.addedFiles }) }
+
+    fn SetAddedFiles(self, value u64) void { self.cell.Edit(fn(&data snapshotInfoData) void capture(value) { data.addedFiles = value }) }
+
+    fn Providers(self) cells.List<String> { cells.Read(self.cell, fn(data snapshotInfoData) cells.List<String> { data.providers.Clone() }) }
+
+    fn SetProviders(self, value cells.List<String>) void { self.cell.Edit(fn(&data snapshotInfoData) void capture(value) { data.providers = value.Clone() }) }
+
+    fn Warnings(self) cells.List<String> { cells.Read(self.cell, fn(data snapshotInfoData) cells.List<String> { data.warnings.Clone() }) }
+
+    fn SetWarnings(self, value cells.List<String>) void { self.cell.Edit(fn(&data snapshotInfoData) void capture(value) { data.warnings = value.Clone() }) }
+
+    fn Host(self) String { cells.Read(self.cell, fn(data snapshotInfoData) String { strings.Copy(data.host) }) }
+
+    fn SetHost(self, value String) void { self.cell.Edit(fn(&data snapshotInfoData) void capture(value) { data.host = strings.Copy(value) }) }
+
+    fn ToVariant(self) appcore.Variant {
+        const b = appcore.NewVariantBuilder("a{sv}")
+        b.AddEntry(appcore.VariantString("id"), appcore.VariantVariant(appcore.VariantString(self.IdValue())))
+        b.AddEntry(appcore.VariantString("created"), appcore.VariantVariant(appcore.VariantInt64(self.Created())))
+        b.AddEntry(appcore.VariantString("label"), appcore.VariantVariant(appcore.VariantString(self.Label())))
+        b.AddEntry(appcore.VariantString("files"), appcore.VariantVariant(appcore.VariantUint64(self.Files())))
+        b.AddEntry(appcore.VariantString("bytes"), appcore.VariantVariant(appcore.VariantUint64(self.Bytes())))
+        b.AddEntry(appcore.VariantString("added-bytes"), appcore.VariantVariant(appcore.VariantUint64(self.AddedBytes())))
+        b.AddEntry(appcore.VariantString("added-files"), appcore.VariantVariant(appcore.VariantUint64(self.AddedFiles())))
+        b.AddEntry(appcore.VariantString("providers"), appcore.VariantVariant(appcore.VariantStrv(self.Providers())))
+        b.AddEntry(appcore.VariantString("warnings"), appcore.VariantVariant(appcore.VariantStrv(self.Warnings())))
+        b.AddEntry(appcore.VariantString("host"), appcore.VariantVariant(appcore.VariantString(self.Host())))
+        return b.End()
+    }
+}
+
+fn NoSnapshotInfo() SnapshotInfo { SnapshotInfo { cell = cells.NullCell<snapshotInfoData>() } }
+
+fn snapshotInfoFields() snapshotInfoData {
+    snapshotInfoData {
+        id = ""
+        created = 0
+        label = ""
+        files = 0
+        bytes = 0
+        addedBytes = 0
+        addedFiles = 0
+        providers = cells.Texts()
+        warnings = cells.Texts()
+        host = ""
+    }
+}
+
+fn freshSnapshotInfo() SnapshotInfo {
+    SnapshotInfo { cell = cells.NewCell(snapshotInfoFields()) }
+}
+
+fn NewSnapshotInfo() SnapshotInfo { freshSnapshotInfo() }
+
+fn SnapshotInfoFromVariant(v appcore.Variant) SnapshotInfo {
+    const s = NewSnapshotInfo()
+    const d = appcore.NewVariantDict(v)
+    const id = d.LookupValue("id", "s")
+    if !id.IsNull() { s.SetIdValue(id.GetString()) }
+    const created = d.LookupValue("created", "x")
+    if !created.IsNull() { s.SetCreated(created.GetInt64()) }
+    const label = d.LookupValue("label", "s")
+    if !label.IsNull() { s.SetLabel(label.GetString()) }
+    const files = d.LookupValue("files", "t")
+    if !files.IsNull() { s.SetFiles(files.GetUint64()) }
+    const size = d.LookupValue("bytes", "t")
+    if !size.IsNull() { s.SetBytes(size.GetUint64()) }
+    const addedBytes = d.LookupValue("added-bytes", "t")
+    if !addedBytes.IsNull() { s.SetAddedBytes(addedBytes.GetUint64()) }
+    const addedFiles = d.LookupValue("added-files", "t")
+    if !addedFiles.IsNull() { s.SetAddedFiles(addedFiles.GetUint64()) }
+    const host = d.LookupValue("host", "s")
+    if !host.IsNull() { s.SetHost(host.GetString()) }
+    const providers = d.LookupValue("providers", "as")
+    if !providers.IsNull() { s.SetProviders(providers.GetStrv()) }
+    const warnings = d.LookupValue("warnings", "as")
+    if !warnings.IsNull() { s.SetWarnings(warnings.GetStrv()) }
+    s
+}
+
+struct verifyResultData {
+    checked u64
+    damaged cells.List<String>
+    missing cells.List<String>
+}
+
+struct VerifyResult implements cells.Handle<VerifyResult> {
+    cell cells.Cell<verifyResultData>
+
+    fn Clone(self) VerifyResult { VerifyResult { cell = self.cell.Clone() } }
+
+    fn Same(self, other VerifyResult) bool { self.cell.Same(other.cell) }
+
+    fn IsNull(self) bool { self.cell.IsNull() }
+
+    fn Id(self) u64 { self.cell.Id() }
+
+    fn Checked(self) u64 { cells.Read(self.cell, fn(data verifyResultData) u64 { data.checked }) }
+
+    fn SetChecked(self, value u64) void { self.cell.Edit(fn(&data verifyResultData) void capture(value) { data.checked = value }) }
+
+    fn Damaged(self) cells.List<String> { cells.Read(self.cell, fn(data verifyResultData) cells.List<String> { data.damaged.Clone() }) }
+
+    fn SetDamaged(self, value cells.List<String>) void { self.cell.Edit(fn(&data verifyResultData) void capture(value) { data.damaged = value.Clone() }) }
+
+    fn Missing(self) cells.List<String> { cells.Read(self.cell, fn(data verifyResultData) cells.List<String> { data.missing.Clone() }) }
+
+    fn SetMissing(self, value cells.List<String>) void { self.cell.Edit(fn(&data verifyResultData) void capture(value) { data.missing = value.Clone() }) }
+
+    fn Ok(self) bool {
+        return self.Damaged().Size() == 0 && self.Missing().Size() == 0
+    }
+}
+
+fn NoVerifyResult() VerifyResult { VerifyResult { cell = cells.NullCell<verifyResultData>() } }
+
+fn verifyResultFields() verifyResultData {
+    verifyResultData {
+        checked = 0
+        damaged = cells.Texts()
+        missing = cells.Texts()
+    }
+}
+
+fn freshVerifyResult() VerifyResult {
+    VerifyResult { cell = cells.NewCell(verifyResultFields()) }
+}
+
+fn NewVerifyResult() VerifyResult { freshVerifyResult() }
+
+struct repoStatsData {
+    used u64
+    free u64
+    capacity u64
+    links bool
+    store String
+    encrypted bool
+}
+
+struct RepoStats implements cells.Handle<RepoStats> {
+    cell cells.Cell<repoStatsData>
+
+    fn Clone(self) RepoStats { RepoStats { cell = self.cell.Clone() } }
+
+    fn Same(self, other RepoStats) bool { self.cell.Same(other.cell) }
+
+    fn IsNull(self) bool { self.cell.IsNull() }
+
+    fn Id(self) u64 { self.cell.Id() }
+
+    fn Used(self) u64 { cells.Read(self.cell, fn(data repoStatsData) u64 { data.used }) }
+
+    fn SetUsed(self, value u64) void { self.cell.Edit(fn(&data repoStatsData) void capture(value) { data.used = value }) }
+
+    fn Free(self) u64 { cells.Read(self.cell, fn(data repoStatsData) u64 { data.free }) }
+
+    fn SetFree(self, value u64) void { self.cell.Edit(fn(&data repoStatsData) void capture(value) { data.free = value }) }
+
+    fn Capacity(self) u64 { cells.Read(self.cell, fn(data repoStatsData) u64 { data.capacity }) }
+
+    fn SetCapacity(self, value u64) void { self.cell.Edit(fn(&data repoStatsData) void capture(value) { data.capacity = value }) }
+
+    fn Links(self) bool { cells.Read(self.cell, fn(data repoStatsData) bool { data.links }) }
+
+    fn SetLinks(self, value bool) void { self.cell.Edit(fn(&data repoStatsData) void capture(value) { data.links = value }) }
+
+    fn Store(self) String { cells.Read(self.cell, fn(data repoStatsData) String { strings.Copy(data.store) }) }
+
+    fn SetStore(self, value String) void { self.cell.Edit(fn(&data repoStatsData) void capture(value) { data.store = strings.Copy(value) }) }
+
+    fn Encrypted(self) bool { cells.Read(self.cell, fn(data repoStatsData) bool { data.encrypted }) }
+
+    fn SetEncrypted(self, value bool) void { self.cell.Edit(fn(&data repoStatsData) void capture(value) { data.encrypted = value }) }
+}
+
+fn NoRepoStats() RepoStats { RepoStats { cell = cells.NullCell<repoStatsData>() } }
+
+fn repoStatsFields() repoStatsData {
+    repoStatsData {
+        used = 0
+        free = 0
+        capacity = 0
+        links = true
+        store = "tree"
+        encrypted = false
+    }
+}
+
+fn freshRepoStats() RepoStats {
+    RepoStats { cell = cells.NewCell(repoStatsFields()) }
+}
+
+fn NewRepoStats() RepoStats { freshRepoStats() }
+
+struct backupPlanData {
+    sourceHome String
+    providers cells.List<String>
+    exclusions cells.List<String>
+    label String
+    deduplicate bool
+    keepLast i32
+    retention RetentionMode
+    gate PauseGate
+    host String
+    systemRoot String
+    systemHelper String
+    abrootCommand String
+    notes cells.List<String>
+}
+
+struct BackupPlan implements cells.Handle<BackupPlan> {
+    cell cells.Cell<backupPlanData>
+
+    fn Clone(self) BackupPlan { BackupPlan { cell = self.cell.Clone() } }
+
+    fn Same(self, other BackupPlan) bool { self.cell.Same(other.cell) }
+
+    fn IsNull(self) bool { self.cell.IsNull() }
+
+    fn Id(self) u64 { self.cell.Id() }
+
+    fn SourceHome(self) String { cells.Read(self.cell, fn(data backupPlanData) String { strings.Copy(data.sourceHome) }) }
+
+    fn SetSourceHome(self, value String) void { self.cell.Edit(fn(&data backupPlanData) void capture(value) { data.sourceHome = strings.Copy(value) }) }
+
+    fn Providers(self) cells.List<String> { cells.Read(self.cell, fn(data backupPlanData) cells.List<String> { data.providers.Clone() }) }
+
+    fn SetProviders(self, value cells.List<String>) void { self.cell.Edit(fn(&data backupPlanData) void capture(value) { data.providers = value.Clone() }) }
+
+    fn Exclusions(self) cells.List<String> { cells.Read(self.cell, fn(data backupPlanData) cells.List<String> { data.exclusions.Clone() }) }
+
+    fn SetExclusions(self, value cells.List<String>) void { self.cell.Edit(fn(&data backupPlanData) void capture(value) { data.exclusions = value.Clone() }) }
+
+    fn Label(self) String { cells.Read(self.cell, fn(data backupPlanData) String { strings.Copy(data.label) }) }
+
+    fn SetLabel(self, value String) void { self.cell.Edit(fn(&data backupPlanData) void capture(value) { data.label = strings.Copy(value) }) }
+
+    fn Deduplicate(self) bool { cells.Read(self.cell, fn(data backupPlanData) bool { data.deduplicate }) }
+
+    fn SetDeduplicate(self, value bool) void { self.cell.Edit(fn(&data backupPlanData) void capture(value) { data.deduplicate = value }) }
+
+    fn KeepLast(self) i32 { cells.Read(self.cell, fn(data backupPlanData) i32 { data.keepLast }) }
+
+    fn SetKeepLast(self, value i32) void { self.cell.Edit(fn(&data backupPlanData) void capture(value) { data.keepLast = value }) }
+
+    fn Retention(self) RetentionMode { cells.Read(self.cell, fn(data backupPlanData) RetentionMode { data.retention }) }
+
+    fn SetRetention(self, value RetentionMode) void { self.cell.Edit(fn(&data backupPlanData) void capture(value) { data.retention = value }) }
+
+    fn Gate(self) PauseGate { cells.Read(self.cell, fn(data backupPlanData) PauseGate { data.gate.Clone() }) }
+
+    fn SetGate(self, value PauseGate) void { self.cell.Edit(fn(&data backupPlanData) void capture(value) { data.gate = value.Clone() }) }
+
+    fn Host(self) String { cells.Read(self.cell, fn(data backupPlanData) String { strings.Copy(data.host) }) }
+
+    fn SetHost(self, value String) void { self.cell.Edit(fn(&data backupPlanData) void capture(value) { data.host = strings.Copy(value) }) }
+
+    fn SystemRoot(self) String { cells.Read(self.cell, fn(data backupPlanData) String { strings.Copy(data.systemRoot) }) }
+
+    fn SetSystemRoot(self, value String) void { self.cell.Edit(fn(&data backupPlanData) void capture(value) { data.systemRoot = strings.Copy(value) }) }
+
+    fn SystemHelper(self) String { cells.Read(self.cell, fn(data backupPlanData) String { strings.Copy(data.systemHelper) }) }
+
+    fn SetSystemHelper(self, value String) void { self.cell.Edit(fn(&data backupPlanData) void capture(value) { data.systemHelper = strings.Copy(value) }) }
+
+    fn AbrootCommand(self) String { cells.Read(self.cell, fn(data backupPlanData) String { strings.Copy(data.abrootCommand) }) }
+
+    fn SetAbrootCommand(self, value String) void { self.cell.Edit(fn(&data backupPlanData) void capture(value) { data.abrootCommand = strings.Copy(value) }) }
+
+    fn Notes(self) cells.List<String> { cells.Read(self.cell, fn(data backupPlanData) cells.List<String> { data.notes.Clone() }) }
+
+    fn SetNotes(self, value cells.List<String>) void { self.cell.Edit(fn(&data backupPlanData) void capture(value) { data.notes = value.Clone() }) }
+}
+
+fn NoBackupPlan() BackupPlan { BackupPlan { cell = cells.NullCell<backupPlanData>() } }
+
+fn backupPlanFields() backupPlanData {
+    backupPlanData {
+        sourceHome = ""
+        providers = cells.TextsOf(["userdata"])
+        exclusions = cells.Texts()
+        label = ""
+        deduplicate = true
+        keepLast = 0
+        retention = RetentionMode.KeepLast
+        gate = NoPauseGate()
+        host = ""
+        systemRoot = "/"
+        systemHelper = ""
+        abrootCommand = "abroot"
+        notes = cells.Texts()
+    }
+}
+
+fn freshBackupPlan() BackupPlan {
+    BackupPlan { cell = cells.NewCell(backupPlanFields()) }
+}
+
+fn NewBackupPlan() BackupPlan { freshBackupPlan() }
+
+fn SnapshotIdFor(time platform.DateTime) String {
+    return time.ToUtc().Format("%Y%m%dT%H%M%SZ")
+}
+
+fn ParseSnapshotId(id String) i64 {
+    if cells.Length(id) < 16 return 0
+    const iso = cells.Substring(id, 0, 4) + "-" + cells.Substring(id, 4, 2) + "-" + cells.Substring(id, 6, 2) + "T" + cells.Substring(id, 9, 2) + ":" + cells.Substring(id, 11, 2) + ":" + cells.Substring(id, 13, 2) + "Z"
+    const dt = platform.DateTimeFromIso8601(iso, platform.TimeZoneUtc())
+    return dt.ToUnix() if !dt.IsNull() else 0
+}
+
+fn FormatBytes(bytes u64) String {
+    return gio.FormatSize(bytes)
+}

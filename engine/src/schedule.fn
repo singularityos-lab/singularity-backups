@@ -1,0 +1,203 @@
+package backups.engine
+
+import sinty.cells
+import sinty.platform
+import sinty.values
+import std.text as strings
+
+enum Frequency {
+    Hourly
+    Daily
+    Weekly
+    Manual
+}
+
+methods Frequency {
+    fn Value(self) i32 {
+        match self {
+            Hourly: 0
+            Daily: 1
+            Weekly: 2
+            Manual: 3
+        }
+    }
+
+    fn ToString(self) String {
+        match self {
+            Daily: "daily"
+            Weekly: "weekly"
+            Manual: "manual"
+            _: "hourly"
+        }
+    }
+
+    fn Interval(self) i64 {
+        match self {
+            Daily: 86400
+            Weekly: i64.From(7 * 86400)
+            Manual: 0
+            _: 3600
+        }
+    }
+}
+
+/// Returns the value with a number, or the first one.
+fn FrequencyOf(value i32) Frequency {
+    if value == 1 return Frequency.Daily
+    if value == 2 return Frequency.Weekly
+    if value == 3 return Frequency.Manual
+    Frequency.Hourly
+}
+
+fn FrequencyParse(text String) Frequency {
+    if text == "daily" return Frequency.Daily
+    if text == "weekly" return Frequency.Weekly
+    if text == "manual" return Frequency.Manual
+    return Frequency.Hourly
+}
+
+fn ScheduleRetryDelay() i64 { i64.From(15 * 60) }
+
+fn ScheduleStartDelay() i64 { i64.From(5 * 60) }
+
+fn ScheduleNextRun(frequency Frequency, lastSuccess i64, lastFailure i64, now i64) i64 {
+    if frequency == Frequency.Manual return 0
+    var due i64 = now if lastSuccess == 0 else lastSuccess + frequency.Interval()
+    if lastFailure > lastSuccess {
+        due = values.MaxLong(due, lastFailure + ScheduleRetryDelay())
+    }
+    return values.MaxLong(due, now)
+}
+
+struct systemConfigData {
+    backend String
+    providers cells.List<String>
+    defaultExclusions cells.List<String>
+    repositoryName String
+    systemHelper String
+    store String
+    abrootCommand String
+    destinations cells.List<String>
+}
+
+struct SystemConfig implements cells.Handle<SystemConfig> {
+    cell cells.Cell<systemConfigData>
+
+    fn Clone(self) SystemConfig { SystemConfig { cell = self.cell.Clone() } }
+
+    fn Same(self, other SystemConfig) bool { self.cell.Same(other.cell) }
+
+    fn IsNull(self) bool { self.cell.IsNull() }
+
+    fn Id(self) u64 { self.cell.Id() }
+
+    fn Backend(self) String { cells.Read(self.cell, fn(data systemConfigData) String { strings.Copy(data.backend) }) }
+
+    fn SetBackend(self, value String) void { self.cell.Edit(fn(&data systemConfigData) void capture(value) { data.backend = strings.Copy(value) }) }
+
+    fn Providers(self) cells.List<String> { cells.Read(self.cell, fn(data systemConfigData) cells.List<String> { data.providers.Clone() }) }
+
+    fn SetProviders(self, value cells.List<String>) void { self.cell.Edit(fn(&data systemConfigData) void capture(value) { data.providers = value.Clone() }) }
+
+    fn DefaultExclusions(self) cells.List<String> { cells.Read(self.cell, fn(data systemConfigData) cells.List<String> { data.defaultExclusions.Clone() }) }
+
+    fn SetDefaultExclusions(self, value cells.List<String>) void { self.cell.Edit(fn(&data systemConfigData) void capture(value) { data.defaultExclusions = value.Clone() }) }
+
+    fn RepositoryName(self) String { cells.Read(self.cell, fn(data systemConfigData) String { strings.Copy(data.repositoryName) }) }
+
+    fn SetRepositoryName(self, value String) void { self.cell.Edit(fn(&data systemConfigData) void capture(value) { data.repositoryName = strings.Copy(value) }) }
+
+    fn SystemHelper(self) String { cells.Read(self.cell, fn(data systemConfigData) String { strings.Copy(data.systemHelper) }) }
+
+    fn SetSystemHelper(self, value String) void { self.cell.Edit(fn(&data systemConfigData) void capture(value) { data.systemHelper = strings.Copy(value) }) }
+
+    fn Store(self) String { cells.Read(self.cell, fn(data systemConfigData) String { strings.Copy(data.store) }) }
+
+    fn SetStore(self, value String) void { self.cell.Edit(fn(&data systemConfigData) void capture(value) { data.store = strings.Copy(value) }) }
+
+    fn AbrootCommand(self) String { cells.Read(self.cell, fn(data systemConfigData) String { strings.Copy(data.abrootCommand) }) }
+
+    fn SetAbrootCommand(self, value String) void { self.cell.Edit(fn(&data systemConfigData) void capture(value) { data.abrootCommand = strings.Copy(value) }) }
+
+    fn Destinations(self) cells.List<String> { cells.Read(self.cell, fn(data systemConfigData) cells.List<String> { data.destinations.Clone() }) }
+
+    fn SetDestinations(self, value cells.List<String>) void { self.cell.Edit(fn(&data systemConfigData) void capture(value) { data.destinations = value.Clone() }) }
+
+    fn Offers(self, provider String) bool {
+        for p in self.Providers().Items() {
+            if p == provider || p == "*" return true
+        }
+        return false
+    }
+
+    fn OffersDestination(self, plugin String) bool {
+        for p in self.Destinations().Items() {
+            if p == plugin || p == "*" return true
+        }
+        return false
+    }
+}
+
+fn NoSystemConfig() SystemConfig { SystemConfig { cell = cells.NullCell<systemConfigData>() } }
+
+fn systemConfigFields() systemConfigData {
+    systemConfigData {
+        backend = "local"
+        providers = cells.TextsOf(["userdata", "flatpak", "abroot", "*"])
+        defaultExclusions = ExclusionsDefaults().Copy()
+        repositoryName = "Singularity Backups"
+        systemHelper = ""
+        store = "auto"
+        abrootCommand = "abroot"
+        destinations = cells.TextsOf(["*"])
+    }
+}
+
+fn freshSystemConfig() SystemConfig {
+    SystemConfig { cell = cells.NewCell(systemConfigFields()) }
+}
+
+fn NewSystemConfig() SystemConfig {
+    const made = freshSystemConfig()
+    made
+}
+
+fn configText(kf platform.KeyFile, key String, set fn(String) void) Result<void, values.Fault> {
+    if !kf.HasKey("Backups", key) return .Ok
+    const value = kf.GetString("Backups", key) else fault { return .Err(fault) }
+    set(cells.Strip(value))
+    .Ok
+}
+
+fn configList(kf platform.KeyFile, key String, set fn(cells.List<String>) void) Result<void, values.Fault> {
+    if !kf.HasKey("Backups", key) return .Ok
+    const value = kf.GetStringList("Backups", key) else fault { return .Err(fault) }
+    set(value)
+    .Ok
+}
+
+fn readConfig(config SystemConfig, kf platform.KeyFile) Result<void, values.Fault> {
+    configText(kf, "Backend", fn(value String) void capture(config) { config.SetBackend(value) }) else fault { return .Err(fault) }
+    configList(kf, "Providers", fn(value cells.List<String>) void capture(config) { config.SetProviders(value) }) else fault { return .Err(fault) }
+    configList(kf, "DefaultExclusions", fn(value cells.List<String>) void capture(config) { config.SetDefaultExclusions(value) }) else fault { return .Err(fault) }
+    configText(kf, "RepositoryName", fn(value String) void capture(config) { config.SetRepositoryName(value) }) else fault { return .Err(fault) }
+    configText(kf, "Store", fn(value String) void capture(config) { config.SetStore(value) }) else fault { return .Err(fault) }
+    configText(kf, "ABRootCommand", fn(value String) void capture(config) { config.SetAbrootCommand(value) }) else fault { return .Err(fault) }
+    configList(kf, "Destinations", fn(value cells.List<String>) void capture(config) { config.SetDestinations(value) }) else fault { return .Err(fault) }
+    configText(kf, "SystemHelper", fn(value String) void capture(config) { config.SetSystemHelper(value) })
+}
+
+/// Reads the files in order, a later one over an earlier one; a missing file is skipped.
+fn SystemConfigLoad(files cells.List<String>) SystemConfig {
+    const config = NewSystemConfig()
+    for file in files.Items() {
+        const kf = platform.NewKeyFile()
+        const loaded = kf.LoadFromFile(file, 0) else { continue }
+        discard loaded
+        match readConfig(config, kf) {
+            Ok: {}
+            Err(fault): values.Warn("Backups: " + file + ": " + fault.Message)
+        }
+    }
+    config
+}

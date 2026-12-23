@@ -1,0 +1,117 @@
+package backups.engine
+
+import sinty.cells
+import sinty.streams
+import sinty.values
+import sit
+import std.text as strings
+
+struct deadlineState {
+    outer streams.Cancellable
+    link u64
+    until i64
+    source u32
+}
+
+/// Cancels a wait when its time is over or when the work it belongs to is cancelled.
+struct deadline implements cells.Handle<deadline> {
+    stop streams.Cancellable
+    state cells.Cell<deadlineState>
+
+    fn Clone(self) deadline { deadline { stop = self.stop.Clone() state = self.state.Clone() } }
+
+    fn Same(self, other deadline) bool { self.state.Same(other.state) }
+
+    /// Gives the wait this much time from now.
+    fn Extend(self, seconds u32) void {
+        const until = values.MonotonicMicros() + i64.From(seconds) * 1000000
+        self.state.Edit(fn(&state deadlineState) void capture(until) { state.until = until })
+    }
+
+    fn passed(self) bool { cells.Read(self.state, fn(state deadlineState) i64 { state.until }) < values.MonotonicMicros() }
+
+    fn End(self) void {
+        self.state.Edit(
+            fn(&state deadlineState) void {
+                if state.source != 0 { discard sit.RemoveSource(state.source) }
+                state.source = 0
+                if state.link != 0 { state.outer.Disconnect(state.link) }
+                state.link = 0
+            }
+        )
+    }
+}
+
+fn newDeadline(seconds u32, cancellable streams.Cancellable) deadline {
+    const stop = streams.NewCancellable()
+    if cancellable.IsCancelled() { stop.Cancel() }
+    const inner = stop.Clone()
+    const link = cancellable.OnCancelled(fn() void capture($inner) { inner.Cancel() })
+    const made = deadline {
+        stop = stop
+        state = cells.NewCell<deadlineState>(deadlineState { outer = cancellable.Clone() link = link until = 0 source = 0 })
+    }
+    made.Extend(seconds)
+    const watched = made.Clone()
+    const source = sit.AddTimeout(
+        sit.PriorityDefault(),
+        100,
+        fn() bool capture($watched) {
+            if !watched.passed() return true
+            watched.state.Edit(fn(&state deadlineState) void { state.source = 0 })
+            watched.stop.Cancel()
+            false
+        }
+    )
+    made.state.Edit(fn(&state deadlineState) void capture(source) { state.source = source })
+    made
+}
+
+fn isCancelledFault(fault values.Fault) bool { fault.Matches("GLib.IOError.CANCELLED") }
+
+/// What a program that ended wrote, and its exit status, or -1 when a signal ended it.
+struct programEnd {
+    Status i32
+    Output String
+    Errors String
+}
+
+/// Runs a program to its end; what it writes is dropped unless it is asked for.
+fn runProgram(
+    argv cells.List<String>,
+    keepOutput bool,
+    keepErrors bool,
+    variables cells.Map<String, String>,
+    cancellable streams.Cancellable
+) Result<programEnd, values.Fault> {
+    const output = streams.StdoutPipe() if keepOutput else streams.StdoutSilence()
+    const errors = streams.StderrPipe() if keepErrors else streams.StderrSilence()
+    const launcher = streams.NewSubprocessLauncher(output + errors)
+    for name in variables.Keys().Items() { launcher.Setenv(name, variables.At(name), true) }
+    const process = launcher.Spawnv(argv) else fault { return .Err(fault) }
+    const made = process.Communicate(values.NoOctets(), cancellable) else fault {
+        if isCancelledFault(fault) { process.ForceExit() }
+        return .Err(fault)
+    }
+    .Ok(
+        programEnd {
+            Status = process.ExitStatus() if process.IfExited() else -1
+            Output = made.Output.Text()
+            Errors = made.Errors.Text()
+        }
+    )
+}
+
+fn never() streams.Cancellable { streams.NoCancellable() }
+
+/// Starts a program without waiting for more than its exit status, -1 when it did not start.
+fn programStatus(argv cells.List<String>) i32 {
+    const end = runProgram(argv, false, false, cells.TextTable(), never()) else { return -1 }
+    end.Status
+}
+
+fn argumentsOf(first String, rest cells.List<String>) cells.List<String> {
+    const all = cells.TextsOf([strings.Copy(first)])
+    all.AddAll(rest)
+    all
+}

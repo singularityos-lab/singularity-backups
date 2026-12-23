@@ -1,0 +1,468 @@
+package backups.engine
+
+import sinty.cells
+import sinty.jsondoc
+import sinty.streams
+import sinty.values
+import sit.gio as gio
+import std.text as strings
+
+/// A file of a remote store.
+struct RemoteObject implements cells.Handle<RemoteObject> {
+    cell cells.Cell<remoteObjectData>
+
+    fn Clone(self) RemoteObject { RemoteObject { cell = self.cell.Clone() } }
+
+    fn Same(self, other RemoteObject) bool { self.cell.Same(other.cell) }
+
+    fn Key(self) String { cells.Read(self.cell, fn(data remoteObjectData) String { strings.Copy(data.key) }) }
+
+    fn Size(self) u64 { cells.Read(self.cell, fn(data remoteObjectData) u64 { data.size }) }
+}
+
+struct remoteObjectData {
+    key String
+    size u64
+}
+
+fn NewRemoteObject(key String, size u64) RemoteObject {
+    RemoteObject { cell = cells.NewCell<remoteObjectData>(remoteObjectData { key = strings.Copy(key) size = size }) }
+}
+
+enum storeKind {
+    Nothing
+    Folder(FolderStore)
+    Exec(ExecStore)
+}
+
+/// A place that keeps files by name, without folders or locks of its own.
+struct RemoteStore implements cells.Handle<RemoteStore> {
+    kind storeKind
+
+    fn Clone(self) RemoteStore {
+        match self.kind {
+            Nothing: RemoteStore { kind = .Nothing }
+            Folder(held): RemoteStore { kind = .Folder(held.Clone()) }
+            Exec(held): RemoteStore { kind = .Exec(held.Clone()) }
+        }
+    }
+
+    fn Id(self) u64 {
+        match self.kind {
+            Nothing: 0
+            Folder(held): held.cell.Id()
+            Exec(held): held.cell.Id()
+        }
+    }
+
+    fn Same(self, other RemoteStore) bool { self.Id() == other.Id() }
+
+    fn IsNull(self) bool { self.Id() == 0 }
+
+    fn Identity(self) String {
+        match self.kind {
+            Nothing: ""
+            Folder(held): held.Identity()
+            Exec(held): held.Identity()
+        }
+    }
+
+    fn Put(self, key String, file String, cancellable streams.Cancellable, step SealStep) Result<void, values.Fault> {
+        match self.kind {
+            Nothing: .Err(noBackend())
+            Folder(held): held.Put(key, file, cancellable, step)
+            Exec(held): held.Put(key, file, cancellable, step)
+        }
+    }
+
+    fn Fetch(self, key String, file String, cancellable streams.Cancellable) Result<void, values.Fault> {
+        match self.kind {
+            Nothing: .Err(noBackend())
+            Folder(held): held.Fetch(key, file, cancellable)
+            Exec(held): held.Fetch(key, file, cancellable)
+        }
+    }
+
+    fn List(self, prefix String, cancellable streams.Cancellable) Result<cells.List<RemoteObject>, values.Fault> {
+        match self.kind {
+            Nothing: .Err(noBackend())
+            Folder(held): held.List(prefix)
+            Exec(held): held.List(prefix, cancellable)
+        }
+    }
+
+    fn Remove(self, key String) Result<void, values.Fault> {
+        match self.kind {
+            Nothing: .Err(noBackend())
+            Folder(held): held.Remove(key)
+            Exec(held): held.Remove(key)
+        }
+    }
+
+    fn Space(self) Result<RemoteSpace, values.Fault> {
+        match self.kind {
+            Nothing: .Err(noBackend())
+            Folder(held): .Ok(held.Space())
+            Exec(held): held.Space()
+        }
+    }
+
+    fn Close(self) void {
+        match self.kind {
+            Exec(held): held.Close()
+            _: {}
+        }
+    }
+}
+
+struct RemoteSpace {
+    Used u64
+    Total u64
+}
+
+fn NoRemoteStore() RemoteStore { RemoteStore { kind = .Nothing } }
+
+struct folderStoreData {
+    root String
+}
+
+/// A store in a folder, for disks and network shares that are mounted.
+struct FolderStore implements cells.Handle<FolderStore> {
+    cell cells.Cell<folderStoreData>
+
+    fn Clone(self) FolderStore { FolderStore { cell = self.cell.Clone() } }
+
+    fn Same(self, other FolderStore) bool { self.cell.Same(other.cell) }
+
+    fn AsStore(self) RemoteStore { RemoteStore { kind = .Folder(self.Clone()) } }
+
+    fn root(self) String { cells.Read(self.cell, fn(data folderStoreData) String { strings.Copy(data.root) }) }
+
+    fn Identity(self) String { "folder:" + self.root() }
+
+    fn pathOf(self, key String) Result<String, values.Fault> {
+        if startsWith(key, "/") || contains(key, "..") return .Err(Failed(fill("Invalid name %s", key)))
+        .Ok(joined(self.root(), key))
+    }
+
+    fn Put(self, key String, file String, cancellable streams.Cancellable, step SealStep) Result<void, values.Fault> {
+        const target = self.pathOf(key) else fault { return .Err(fault) }
+        discard makeFolders(values.DirectoryName(target), 448)
+        const tmp = target + ".part"
+        const size = copyPlain(file, tmp, cancellable) else fault { return .Err(fault) }
+        const code = moveFile(tmp, target)
+        if code != 0 {
+            removeFile(tmp)
+            return .Err(Failed(fill2("Cannot write %s: %s", key, errorText(code))))
+        }
+        step.Call(size)
+        .Ok
+    }
+
+    fn Fetch(self, key String, file String, cancellable streams.Cancellable) Result<void, values.Fault> {
+        const source = self.pathOf(key) else fault { return .Err(fault) }
+        if !values.IsRegularFile(source) return .Err(NotFound(fill("%s is missing from the backups", key)))
+        const size = copyPlain(source, file, cancellable) else fault { return .Err(fault) }
+        discard size
+        .Ok
+    }
+
+    fn List(self, prefix String) Result<cells.List<RemoteObject>, values.Fault> {
+        const result = cells.Handles<RemoteObject>()
+        const dir = self.pathOf(prefix) else fault { return .Err(fault) }
+        collectObjects(dir, prefix, result, newBreather())
+        .Ok(result)
+    }
+
+    fn Remove(self, key String) Result<void, values.Fault> {
+        const path = self.pathOf(key) else fault { return .Err(fault) }
+        removeFile(path)
+        .Ok
+    }
+
+    fn Space(self) RemoteSpace {
+        var available u64 = 0
+        var total u64 = 0
+        if !diskSpace(self.root(), &available, &total) return RemoteSpace { Used = 0 Total = 0 }
+        RemoteSpace { Used = values.SubU64(total, available) Total = total }
+    }
+}
+
+fn NewFolderStore(root String) FolderStore {
+    FolderStore { cell = cells.NewCell<folderStoreData>(folderStoreData { root = strings.Copy(root) }) }
+}
+
+/// Copies a file over another one with its mode and times, and gives its size.
+fn copyPlain(source String, target String, cancellable streams.Cancellable) Result<u64, values.Fault> {
+    const info = targetInfo(source) else { return .Err(values.NewFault("GLib.IOError.NOT_FOUND", source)) }
+    const pump = openPump(source, true, target, false, pumpPlain(), 0) else trouble {
+        const path = strings.Copy(source) if trouble.Stage == pumpReadFailed() else strings.Copy(target)
+        return .Err(values.NewFault("GLib.IOError.FAILED", path + ": " + errorText(trouble.Code)))
+    }
+    const ended = runPump(pump, cancellable, NoSealStep())
+    discard nativePumpMode(pump.handle, info.Mode)
+    discard nativePumpMtime(pump.handle, info.MtimeNs)
+    discard pump.Close()
+    match ended {
+        None: .Ok(info.Size)
+        Some(trouble): {
+            if trouble.Stage == pumpCancelled() return .Err(values.NewFault("GLib.IOError.CANCELLED", "Operation was cancelled"))
+            .Err(values.NewFault("GLib.IOError.FAILED", target + ": " + errorText(trouble.Code)))
+        }
+    }
+}
+
+fn collectObjects(dir String, key String, result cells.List<RemoteObject>, breath breather) void {
+    breath.Breathe()
+    for name in folderNames(dir).Items() {
+        if endsWith(name, ".part") continue
+        const full = joined(dir, name)
+        const child = strings.Copy(name) if key == "" else key + "/" + name
+        const info = quietInfo(full) else { continue }
+        if info.Kind == pathKind.Folder {
+            collectObjects(full, child, result, breath)
+            continue
+        }
+        if info.Kind == pathKind.File { result.Add(NewRemoteObject(child, info.Size)) }
+    }
+}
+
+struct execStoreData {
+    program String
+    target String
+    process streams.Subprocess
+    reader streams.InputStream
+    writer streams.OutputStream
+    idleTimeout u32
+}
+
+/// A store behind a plugin, spoken to with one JSON object per line.
+struct ExecStore implements cells.Handle<ExecStore> {
+    cell cells.Cell<execStoreData>
+    turn turnstile
+
+    fn Clone(self) ExecStore { ExecStore { cell = self.cell.Clone() turn = self.turn.Clone() } }
+
+    fn Same(self, other ExecStore) bool { self.cell.Same(other.cell) }
+
+    fn AsStore(self) RemoteStore { RemoteStore { kind = .Exec(self.Clone()) } }
+
+    fn program(self) String { cells.Read(self.cell, fn(data execStoreData) String { strings.Copy(data.program) }) }
+
+    fn target(self) String { cells.Read(self.cell, fn(data execStoreData) String { strings.Copy(data.target) }) }
+
+    fn process(self) streams.Subprocess { cells.Read(self.cell, fn(data execStoreData) streams.Subprocess { data.process.Clone() }) }
+
+    fn reader(self) streams.InputStream { cells.Read(self.cell, fn(data execStoreData) streams.InputStream { data.reader.Clone() }) }
+
+    fn writer(self) streams.OutputStream { cells.Read(self.cell, fn(data execStoreData) streams.OutputStream { data.writer.Clone() }) }
+
+    /// Seconds without a word from the plugin before it counts as stuck.
+    fn IdleTimeout(self) u32 { cells.Read(self.cell, fn(data execStoreData) u32 { data.idleTimeout }) }
+
+    fn SetIdleTimeout(self, value u32) void { self.cell.Edit(fn(&data execStoreData) void capture(value) { data.idleTimeout = value }) }
+
+    fn Identity(self) String { "exec:" + self.program() + ":" + self.target() }
+
+    fn start(self) Result<void, values.Fault> {
+        if !self.process().IsNull() return .Ok
+        const argv = cells.TextsOf([self.program(), "serve", self.target()])
+        const process = streams.NewSubprocess(argv, streams.StdinPipe() + streams.StdoutPipe()) else fault { return .Err(fault) }
+        self.cell.Edit(
+            fn(&data execStoreData) void capture(process) {
+                data.process = process.Clone()
+                data.reader = process.StdoutPipe()
+                data.writer = process.StdinPipe()
+            }
+        )
+        const hello = request("hello")
+        hello.SetIntMember("protocol", i64.From(ExecStoreProtocol()))
+        const reply = self.exchange(hello, never(), NoSealStep()) else fault { return .Err(fault) }
+        if reply.GetIntMemberWithDefault("protocol", 0) != i64.From(ExecStoreProtocol()) {
+            self.stop()
+            return .Err(Unsupported(tr("The backup destination plugin speaks a different protocol")))
+        }
+        .Ok
+    }
+
+    fn stop(self) void {
+        const process = self.process()
+        if !process.IsNull() { process.ForceExit() }
+        self.cell.Edit(
+            fn(&data execStoreData) void {
+                data.process = streams.NoSubprocess()
+                data.reader = streams.NoInputStream()
+                data.writer = streams.NoOutputStream()
+            }
+        )
+    }
+
+    fn Close(self) void {
+        self.turn.Enter()
+        if !self.process().IsNull() {
+            match self.writer().Close(never()) {
+                Ok(_): {}
+                Err(_): {}
+            }
+            self.stop()
+        }
+        self.turn.Leave()
+    }
+
+    fn exchange(self, message jsondoc.Object, cancellable streams.Cancellable, step SealStep) Result<jsondoc.Object, values.Fault> {
+        const limit = newDeadline(self.IdleTimeout(), cancellable)
+        const answer = self.converse(message, limit, step)
+        limit.End()
+        match answer {
+            Ok(reply): .Ok(reply.Clone())
+            Err(fault): {
+                if isCancelledFault(fault) {
+                    self.stop()
+                    if cancellable.IsCancelled() return .Err(Cancelled(tr("The backup was cancelled")))
+                    return .Err(Unavailable(tr("The backup destination stopped answering")))
+                }
+                if fault.Matches("Singularity.Backups.BackupError") return .Err(fault.Clone())
+                self.stop()
+                .Err(Unavailable(fill("The backup destination plugin failed: %s", fault.Message)))
+            }
+        }
+    }
+
+    fn converse(self, message jsondoc.Object, limit deadline, step SealStep) Result<jsondoc.Object, values.Fault> {
+        const line = jsondoc.ToString(jsondoc.ObjectNode(message), false) + "\n"
+        const writer = self.writer()
+        const reader = self.reader()
+        const sent = writer.PutString(line, limit.stop) else fault { return .Err(fault) }
+        discard sent
+        const flushed = writer.Flush(limit.stop) else fault { return .Err(fault) }
+        discard flushed
+        while true {
+            const found = reader.ReadLine(limit.stop) else fault { return .Err(fault) }
+            const answer = found else { return .Err(Unavailable(tr("The backup destination plugin stopped"))) }
+            limit.Extend(self.IdleTimeout())
+            const node = jsondoc.FromText(answer) else fault { return .Err(fault) }
+            const o = node.GetObject()
+            if o.IsNull() return .Err(values.NewFault("Json.ParserError.INVALID_DATA", answer))
+            if o.HasMember("progress") {
+                step.Call(values.UlongOfI64(o.GetIntMember("progress")))
+                continue
+            }
+            if !o.GetBooleanMemberWithDefault("ok", false) return .Err(answerFault(o))
+            return .Ok(o)
+        }
+        panic("the loop only returns")
+    }
+
+    fn call(self, message jsondoc.Object, cancellable streams.Cancellable, step SealStep) Result<jsondoc.Object, values.Fault> {
+        self.turn.Enter()
+        self.start() else fault {
+            self.turn.Leave()
+            return .Err(fault)
+        }
+        const answer = self.exchange(message, cancellable, step)
+        self.turn.Leave()
+        answer
+    }
+
+    fn Put(self, key String, file String, cancellable streams.Cancellable, step SealStep) Result<void, values.Fault> {
+        const r = request("put")
+        r.SetStringMember("key", key)
+        r.SetStringMember("file", file)
+        const last = cells.NewCell<u64>(0)
+        const inner = step.Clone()
+        const counted = NewSealStep(
+            fn(sent u64) void capture($last, $inner) {
+                const before = cells.Read<u64, u64>(last, fn(value u64) u64 { value })
+                if sent > before { inner.Call(sent - before) }
+                last.Edit(fn(&value u64) void capture(sent) { value = sent })
+            }
+        )
+        const done = self.call(r, cancellable, counted) else fault { return .Err(fault) }
+        discard done
+        .Ok
+    }
+
+    fn Fetch(self, key String, file String, cancellable streams.Cancellable) Result<void, values.Fault> {
+        const r = request("get")
+        r.SetStringMember("key", key)
+        r.SetStringMember("file", file)
+        const done = self.call(r, cancellable, NoSealStep()) else fault { return .Err(fault) }
+        discard done
+        .Ok
+    }
+
+    fn List(self, prefix String, cancellable streams.Cancellable) Result<cells.List<RemoteObject>, values.Fault> {
+        const r = request("list")
+        r.SetStringMember("prefix", prefix)
+        const o = self.call(r, cancellable, NoSealStep()) else fault { return .Err(fault) }
+        const result = cells.Handles<RemoteObject>()
+        if !o.HasMember("entries") return .Ok(result)
+        for item in o.GetArrayMember("entries").GetElements().Items() {
+            const e = item.GetObject()
+            result.Add(NewRemoteObject(e.GetStringMemberWithDefault("key", ""), values.UlongOfI64(e.GetIntMemberWithDefault("size", 0))))
+        }
+        .Ok(result)
+    }
+
+    fn Remove(self, key String) Result<void, values.Fault> {
+        const r = request("delete")
+        r.SetStringMember("key", key)
+        const done = self.call(r, never(), NoSealStep()) else fault {
+            if IsBackupError(fault, "NOT_FOUND") return .Ok
+            return .Err(fault)
+        }
+        discard done
+        .Ok
+    }
+
+    fn Space(self) Result<RemoteSpace, values.Fault> {
+        const o = self.call(request("space"), never(), NoSealStep()) else fault { return .Err(fault) }
+        .Ok(
+            RemoteSpace {
+                Used = values.UlongOfI64(o.GetIntMemberWithDefault("used", 0))
+                Total = values.UlongOfI64(o.GetIntMemberWithDefault("total", 0))
+            }
+        )
+    }
+}
+
+fn request(op String) jsondoc.Object {
+    const o = jsondoc.NewObject()
+    o.SetStringMember("op", op)
+    o
+}
+
+fn ExecStoreProtocol() i32 { 1 }
+
+fn NewExecStore(program String, target String) ExecStore {
+    ExecStore {
+        cell = cells.NewCell<execStoreData>(
+            execStoreData {
+                program = strings.Copy(program)
+                target = strings.Copy(target)
+                process = streams.NoSubprocess()
+                reader = streams.NoInputStream()
+                writer = streams.NoOutputStream()
+                idleTimeout = 120
+            }
+        )
+        turn = newTurnstile()
+    }
+}
+
+/// Turns the error word of a plugin into an error of the engine, with its message or a usual one.
+fn answerFault(o jsondoc.Object) values.Fault {
+    const code = o.GetStringMemberWithDefault("error", "failed")
+    const message = o.GetStringMemberWithDefault("message", "")
+    if code == "offline" return Unavailable(cells.Or(said(message), tr("Can't reach the destination")))
+    if code == "not-found" return NotFound(cells.Or(said(message), tr("Not found")))
+    if code == "no-space" return NoSpace(cells.Or(said(message), tr("The destination is full")))
+    if code == "auth" return Failed(cells.Or(said(message), tr("Sign in to the account again")))
+    if code == "unsupported" return Unsupported(cells.Or(said(message), tr("Not supported by the destination")))
+    Failed(cells.Or(said(message), tr("The destination reported an error")))
+}
+
+fn said(message String) Option<String> {
+    if message == "" return .None
+    .Some(strings.Copy(message))
+}

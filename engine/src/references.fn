@@ -1,0 +1,276 @@
+package backups.engine
+
+import sinty.cells
+import sinty.values
+import std.format
+import std.text as strings
+
+extern c fn nativeFileOpen(path String, writing i32) u64 as backups_file_open
+extern c fn nativeFileRead(handle u64, data *void, at u64, length u64) i32 as backups_file_read
+extern c fn nativeFileWrite(handle u64, data *void, at u64, length u64) i32 as backups_file_write
+extern c fn nativeFileClose(handle u64) i32 as backups_file_close
+extern c fn nativeSortDigests(data *void, count u64) void as backups_sort_digests
+
+/// Reads one record into a place of the buffer, false at the end of the file.
+fn readRecord(handle u64, target values.Octets, at i32) bool {
+    // SAFETY: the file is open and the buffer holds a record at this place.
+    unsafe { return nativeFileRead(handle, target.Data(), values.UlongOfI32(at * ReferenceSetDigest()), values.UlongOfI32(ReferenceSetDigest())) != 0 }
+}
+
+fn writeRecord(handle u64, source values.Octets, at i32, path String) Result<void, values.Fault> {
+    var written = false
+    // SAFETY: the file is open and the buffer holds a record at this place.
+    unsafe { written = nativeFileWrite(handle, source.Data(), values.UlongOfI32(at * ReferenceSetDigest()), values.UlongOfI32(ReferenceSetDigest())) != 0 }
+    if !written return .Err(Failed(fill("Cannot write %s", path)))
+    .Ok
+}
+
+fn openRun(path String, writing bool) Result<u64, values.Fault> {
+    const handle = nativeFileOpen(path, 1 if writing else 0)
+    if handle == 0 return .Err(Failed(fill("Cannot write %s", path)))
+    .Ok(handle)
+}
+
+fn sameRecord(left values.Octets, leftAt i32, right values.Octets, rightAt i32) bool { compareRecords(left, leftAt, right, rightAt) == 0 }
+
+fn compareRecords(left values.Octets, leftAt i32, right values.Octets, rightAt i32) i32 {
+    values.CompareBytes(left, leftAt * ReferenceSetDigest(), right, rightAt * ReferenceSetDigest(), ReferenceSetDigest())
+}
+
+struct referenceSetData {
+    chunk i32
+    folder String
+    buffer values.Octets
+    used i32
+    serial i32
+    runs cells.List<String>
+    reader u64
+    sorted String
+    current String
+    exhausted bool
+}
+
+/// The digests that the backups still use, sorted on disk so that their number does not weigh on memory.
+struct ReferenceSet implements cells.Handle<ReferenceSet> {
+    cell cells.Cell<referenceSetData>
+
+    fn Clone(self) ReferenceSet { ReferenceSet { cell = self.cell.Clone() } }
+
+    fn Same(self, other ReferenceSet) bool { self.cell.Same(other.cell) }
+
+    fn IsNull(self) bool { self.cell.IsNull() }
+
+    fn Add(self, digest String) Result<void, values.Fault> {
+        if digest == "" return .Ok
+        if cells.Length(digest) != ReferenceSetDigest() {
+            return .Err(Corrupt(tr("The backup index has an unknown content id")))
+        }
+        const full = cells.Change<referenceSetData, bool>(
+            self.cell,
+            fn(&data referenceSetData) bool capture(digest) {
+                data.buffer.Write(data.used * ReferenceSetDigest(), values.OctetsOfText(digest), 0, ReferenceSetDigest())
+                data.used = data.used + 1
+                data.used == data.chunk
+            }
+        )
+        if full return self.flush()
+        .Ok
+    }
+
+    fn AddIndex(self, file String) Result<void, values.Fault> {
+        const breath = newBreather()
+        SnapshotIndexEachDigest(
+            file,
+            fn(digest String) Result<void, values.Fault> capture(self, breath) {
+                breath.Breathe()
+                self.Add(digest)
+            }
+        )
+    }
+
+    fn runs(self) cells.List<String> { cells.Read(self.cell, fn(data referenceSetData) cells.List<String> { data.runs.Clone() }) }
+
+    fn flush(self) Result<void, values.Fault> {
+        const used = cells.Read(self.cell, fn(data referenceSetData) i32 { data.used })
+        if used == 0 return .Ok
+        const buffer = cells.Read(self.cell, fn(data referenceSetData) values.Octets { data.buffer.Clone() })
+        // SAFETY: the buffer holds this many records.
+        unsafe { nativeSortDigests(buffer.Data(), values.UlongOfI32(used)) }
+        const path = self.nextRun()
+        const stream = openRun(path, true) else fault { return .Err(fault) }
+        var last = -1
+        for at in range(0, used, 1) {
+            if last >= 0 && sameRecord(buffer, last, buffer, at) continue
+            writeRecord(stream, buffer, at, path) else fault {
+                discard nativeFileClose(stream)
+                return .Err(fault)
+            }
+            last = at
+        }
+        if nativeFileClose(stream) == 0 return .Err(Failed(fill("Cannot write %s", path)))
+        self.runs().Add(path)
+        self.cell.Edit(fn(&data referenceSetData) void { data.used = 0 })
+        .Ok
+    }
+
+    fn nextRun(self) String {
+        cells.Change<referenceSetData, String>(
+            self.cell,
+            fn(&data referenceSetData) String {
+                const number = data.serial
+                data.serial = data.serial + 1
+                joined(data.folder, "references-" + format.I32(processNumber()) + "-" + format.I32(number))
+            }
+        )
+    }
+
+    fn Finish(self) Result<void, values.Fault> {
+        self.flush() else fault { return .Err(fault) }
+        self.cell.Edit(fn(&data referenceSetData) void { data.buffer = values.NewOctets(0) })
+        while self.runs().Size() > 1 {
+            const runs = self.runs()
+            const next = cells.Texts()
+            for at in range(0, runs.Size(), mergeWidth()) {
+                const group = runs.Slice(at, smaller(at + mergeWidth(), runs.Size()))
+                if group.Size() == 1 {
+                    next.Add(group.At(0))
+                    continue
+                }
+                const made = self.merge(group) else fault { return .Err(fault) }
+                next.Add(made)
+            }
+            self.cell.Edit(fn(&data referenceSetData) void capture(next) { data.runs = next.Clone() })
+        }
+        if self.runs().Size() == 0 {
+            self.cell.Edit(fn(&data referenceSetData) void { data.exhausted = true })
+            return .Ok
+        }
+        const sorted = self.runs().At(0)
+        const reader = openRun(sorted, false) else fault { return .Err(fault) }
+        self.cell.Edit(
+            fn(&data referenceSetData) void capture(sorted, reader) {
+                data.sorted = strings.Copy(sorted)
+                data.reader = reader
+            }
+        )
+        self.advance()
+        .Ok
+    }
+
+    fn merge(self, group cells.List<String>) Result<String, values.Fault> {
+        const path = self.nextRun()
+        const output = openRun(path, true) else fault { return .Err(fault) }
+        const inputs = cells.NewList<u64>(fn(value u64) u64 { value }, fn(left u64, right u64) bool { left == right })
+        var failure Option<values.Fault> = .None
+        for run in group.Items() {
+            const input = openRun(run, false) else fault {
+                failure = .Some(fault)
+                break
+            }
+            inputs.Add(input)
+        }
+        if failure.IsNone() { failure = mergeRuns(inputs, output, path) }
+        for input in inputs.Items() { discard nativeFileClose(input) }
+        const closed = nativeFileClose(output) != 0
+        match failure {
+            Some($fault): { return .Err(fault) }
+            None: {}
+        }
+        if !closed return .Err(Failed(fill("Cannot write %s", path)))
+        for run in group.Items() { removeFile(run) }
+        .Ok(path)
+    }
+
+    fn advance(self) void {
+        self.cell.Edit(
+            fn(&data referenceSetData) void {
+                const record = values.NewOctets(ReferenceSetDigest())
+                if data.reader == 0 || !readRecord(data.reader, record, 0) {
+                    data.exhausted = true
+                    data.current = ""
+                    return
+                }
+                data.current = record.Text()
+            }
+        )
+    }
+
+    fn exhausted(self) bool { cells.Read(self.cell, fn(data referenceSetData) bool { data.exhausted }) }
+
+    fn current(self) String { cells.Read(self.cell, fn(data referenceSetData) String { strings.Copy(data.current) }) }
+
+    /// Tells whether a digest is used; the digests must be asked in order.
+    fn ContainsNext(self, name String) bool {
+        while !self.exhausted() && cells.CompareTexts(self.current(), name) < 0 { self.advance() }
+        !self.exhausted() && self.current() == name
+    }
+
+    fn Close(self) void {
+        self.cell.Edit(
+            fn(&data referenceSetData) void {
+                if data.reader != 0 { discard nativeFileClose(data.reader) }
+                data.reader = 0
+                if data.sorted != "" { removeFile(data.sorted) }
+                for run in data.runs.Items() { removeFile(run) }
+                data.runs.Clear()
+                data.sorted = ""
+                data.exhausted = true
+            }
+        )
+    }
+}
+
+fn mergeWidth() i32 { 16 }
+
+fn smaller(left i32, right i32) i32 {
+    if left < right return left
+    right
+}
+
+fn mergeRuns(inputs cells.List<u64>, output u64, path String) Option<values.Fault> {
+    const count = inputs.Size()
+    const heads = values.NewOctets(count * ReferenceSetDigest())
+    const live = cells.Flags()
+    for at in range(0, count, 1) { live.Add(readRecord(inputs.At(at), heads, at)) }
+    const last = values.NewOctets(ReferenceSetDigest())
+    var haveLast = false
+    while true {
+        var best = -1
+        for at in range(0, count, 1) {
+            if !live.At(at) continue
+            if best < 0 || compareRecords(heads, at, heads, best) < 0 { best = at }
+        }
+        if best < 0 break
+        if !haveLast || !sameRecord(last, 0, heads, best) {
+            writeRecord(output, heads, best, path) else fault { return .Some(fault) }
+            last.Write(0, heads, best * ReferenceSetDigest(), ReferenceSetDigest())
+            haveLast = true
+        }
+        live.Set(best, readRecord(inputs.At(best), heads, best))
+    }
+    .None
+}
+
+fn ReferenceSetDigest() i32 { 64 }
+
+fn NoReferenceSet() ReferenceSet { ReferenceSet { cell = cells.NullCell<referenceSetData>() } }
+
+fn NewReferenceSet(folder String, chunk i32) ReferenceSet {
+    const size = 1 if chunk < 1 else chunk
+    ReferenceSet {
+        cell = cells.NewCell<referenceSetData>(
+            referenceSetData {
+                chunk = size
+                folder = strings.Copy(folder)
+                buffer = values.NewOctets(size * ReferenceSetDigest())
+                used = 0
+                serial = 0
+                runs = cells.Texts()
+                reader = 0
+                sorted = ""
+                current = ""
+                exhausted = false
+            }
+        )
+    }
+}

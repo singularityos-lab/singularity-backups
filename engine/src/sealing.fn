@@ -1,0 +1,209 @@
+package backups.engine
+
+import sinty.cells
+import sinty.jsondoc
+import sinty.streams
+import sinty.values
+import std.text as strings
+
+extern c fn nativeCryptoReady() i32 as backups_crypto_ready
+extern c fn nativeSaltSize() i32 as backups_salt_size
+extern c fn nativeDefaultOps() u64 as backups_default_ops
+extern c fn nativeDefaultMemory() u64 as backups_default_memory
+extern c fn nativeRandom(data *void, length u64) void as backups_random
+extern c fn nativeKeysDerive(passphrase String, salt *void, ops u64, memory u64) u64 as backups_keys_derive
+extern c fn nativeKeysFree(handle u64) void as backups_keys_free
+extern c fn nativeObjectName(handle u64, digest String, &name String) void as backups_object_name
+extern c fn nativeSealedSize(length u64) u64 as backups_sealed_size
+extern c fn nativeSeal(handle u64, plain *void, length u64, sealed *void) void as backups_seal
+extern c fn nativeUnseal(handle u64, sealed *void, length u64, plain *void) i64 as backups_unseal
+
+fn randomOctets(length i32) values.Octets {
+    const data = values.NewOctets(length)
+    // SAFETY: the buffer is as large as the length.
+    unsafe { nativeRandom(data.Data(), values.UlongOfI32(length)) }
+    data
+}
+
+/// Derives the keys on another thread: the work takes a while on purpose.
+fn deriveKeys(passphrase String, salt values.Octets, ops u64, memory u64) u64 {
+    const text = strings.Copy(passphrase)
+    const spice = values.EncodeBase64(salt)
+    offload<u64>(
+        fn() u64 capture($text, $spice, ops, memory) {
+            const bytes = values.DecodeBase64(spice)
+            // SAFETY: the salt has the size the function reads.
+            unsafe { return nativeKeysDerive(text, bytes.Data(), ops, memory) }
+        }
+    )
+}
+
+struct sealingData {
+    keys u64
+    salt String
+    ops u64
+    memory u64
+    check String
+
+    fn drop(&self) void { nativeKeysFree(self.keys) }
+}
+
+/// The encryption of a repository: a key made from the passphrase, for the content and for the names.
+struct Sealing implements cells.Handle<Sealing> {
+    cell cells.Cell<sealingData>
+
+    fn Clone(self) Sealing { Sealing { cell = self.cell.Clone() } }
+
+    fn Same(self, other Sealing) bool { self.cell.Same(other.cell) }
+
+    fn IsNull(self) bool { self.cell.IsNull() }
+
+    fn keys(self) u64 { cells.Read(self.cell, fn(data sealingData) u64 { data.keys }) }
+
+    fn Salt(self) String { cells.Read(self.cell, fn(data sealingData) String { strings.Copy(data.salt) }) }
+
+    fn Ops(self) u64 { cells.Read(self.cell, fn(data sealingData) u64 { data.ops }) }
+
+    fn Memory(self) u64 { cells.Read(self.cell, fn(data sealingData) u64 { data.memory }) }
+
+    fn Check(self) String { cells.Read(self.cell, fn(data sealingData) String { strings.Copy(data.check) }) }
+
+    fn setCheck(self, value String) void { self.cell.Edit(fn(&data sealingData) void capture(value) { data.check = strings.Copy(value) }) }
+
+    fn ToJson(self) jsondoc.Node {
+        const b = jsondoc.NewBuilder()
+        b.BeginObject()
+        b.SetMemberName("cipher")
+        b.AddStringValue(SealingCipher())
+        b.SetMemberName("kdf")
+        b.AddStringValue(SealingKdf())
+        b.SetMemberName("salt")
+        b.AddStringValue(self.Salt())
+        b.SetMemberName("ops")
+        b.AddIntValue(values.LongOfU64(self.Ops()))
+        b.SetMemberName("memory")
+        b.AddIntValue(values.LongOfU64(self.Memory()))
+        b.SetMemberName("check")
+        b.AddStringValue(self.Check())
+        b.EndObject()
+        b.GetRoot()
+    }
+
+    fn ObjectName(self, digest String) String {
+        var name = ""
+        nativeObjectName(self.keys(), digest, &name)
+        name
+    }
+
+    fn SealBytes(self, plain values.Octets) values.Octets {
+        const sealed = values.NewOctets(values.IntOfU64(nativeSealedSize(values.UlongOfI32(plain.Size()))))
+        // SAFETY: the target has the size that the sealed bytes need.
+        unsafe { nativeSeal(self.keys(), plain.Data(), values.UlongOfI32(plain.Size()), sealed.Data()) }
+        sealed
+    }
+
+    fn OpenBytes(self, sealed values.Octets) Result<values.Octets, values.Fault> {
+        const plain = values.NewOctets(sealed.Size())
+        var length i64 = 0
+        // SAFETY: the plain bytes are fewer than the sealed ones.
+        unsafe { length = nativeUnseal(self.keys(), sealed.Data(), values.UlongOfI32(sealed.Size()), plain.Data()) }
+        if length < 0 return .Err(damagedSeal())
+        plain.Resize(values.IntOfI64(length))
+        .Ok(plain)
+    }
+
+    /// Seals a file into a new one, giving the digest of its plain bytes and telling the step how many went by.
+    fn SealFile(self, source String, target String, cancellable streams.Cancellable, step SealStep) Result<String, values.Fault> {
+        const pump = openPump(source, false, target, true, pumpSeal(), self.keys()) else trouble {
+            if trouble.Stage == pumpReadFailed() return .Err(Failed(errorText(trouble.Code)))
+            return .Err(Failed(fill2("Cannot write %s: %s", target, errorText(trouble.Code))))
+        }
+        const ended = runPump(pump, cancellable, step)
+        const digest = pump.Close()
+        match ended {
+            None: .Ok(digest)
+            Some(trouble): {
+                if trouble.Stage == pumpCancelled() return .Err(Cancelled(tr("The backup was cancelled")))
+                if trouble.Stage == pumpReadFailed() return .Err(Failed(fill("Cannot read a file: %s", errorText(trouble.Code))))
+                .Err(Failed(fill("Cannot write an encrypted file: %s", errorText(trouble.Code))))
+            }
+        }
+    }
+
+    /// Opens a sealed file into another one, or only checks it without a target, and gives the digest of the plain bytes.
+    fn OpenFile(self, source String, target String, cancellable streams.Cancellable) Result<String, values.Fault> {
+        const pump = openPump(source, true, target, false, pumpUnseal(), self.keys()) else trouble {
+            if trouble.Stage == pumpDamaged() return .Err(damagedSeal())
+            if trouble.Stage == pumpReadFailed() return .Err(Failed(fill2("Cannot read %s: %s", source, errorText(trouble.Code))))
+            return .Err(Failed(fill2("Cannot write %s: %s", target, errorText(trouble.Code))))
+        }
+        const ended = runPump(pump, cancellable, NoSealStep())
+        const digest = pump.Close()
+        match ended {
+            None: .Ok(digest)
+            Some(trouble): {
+                if trouble.Stage == pumpCancelled() return .Err(Cancelled(tr("Cancelled")))
+                if trouble.Stage == pumpWriteFailed() return .Err(Failed(fill("Cannot write %s", errorText(trouble.Code))))
+                .Err(damagedSeal())
+            }
+        }
+    }
+}
+
+fn damagedSeal() values.Fault { Corrupt(tr("An encrypted file of the backups is damaged")) }
+
+fn damagedSettings() values.Fault { Corrupt(tr("The encryption settings of the backups are damaged")) }
+
+fn SealingCipher() String { "xchacha20poly1305-secretstream" }
+
+fn SealingKdf() String { "argon2id13" }
+
+fn sealingCheckText() String { "singularity-backups-repository-key" }
+
+fn NoSealing() Sealing { Sealing { cell = cells.NullCell<sealingData>() } }
+
+fn sealingWith(passphrase String, salt values.Octets, ops u64, memory u64) Result<Sealing, values.Fault> {
+    const keys = deriveKeys(passphrase, salt, ops, memory)
+    if keys == 0 return .Err(Failed(tr("Not enough memory to unlock the backups")))
+    .Ok(
+        Sealing {
+            cell = cells.NewCell<sealingData>(
+                sealingData { keys = keys salt = values.EncodeBase64(salt) ops = ops memory = memory check = "" }
+            )
+        }
+    )
+}
+
+fn cryptoReady() Result<void, values.Fault> {
+    if nativeCryptoReady() == 0 return .Err(Unsupported(tr("Encryption is not available on this system")))
+    .Ok
+}
+
+fn SealingCreate(passphrase String) Result<Sealing, values.Fault> {
+    cryptoReady() else fault { return .Err(fault) }
+    if passphrase == "" return .Err(Passphrase(tr("Choose a passphrase to encrypt the backups")))
+    const s = sealingWith(passphrase, randomOctets(nativeSaltSize()), nativeDefaultOps(), nativeDefaultMemory()) else fault {
+        return .Err(fault)
+    }
+    s.setCheck(values.EncodeBase64(s.SealBytes(values.OctetsOfText(sealingCheckText()))))
+    .Ok(s)
+}
+
+fn SealingUnlock(passphrase String, parameters jsondoc.Object) Result<Sealing, values.Fault> {
+    cryptoReady() else fault { return .Err(fault) }
+    if parameters.GetStringMemberWithDefault("cipher", "") != SealingCipher() || parameters.GetStringMemberWithDefault("kdf", "") != SealingKdf() {
+        return .Err(Unsupported(tr("These backups are encrypted in a way this version of Backups cannot read")))
+    }
+    const salt = values.DecodeBase64(parameters.GetStringMemberWithDefault("salt", ""))
+    if salt.Size() != nativeSaltSize() return .Err(damagedSettings())
+    const ops = parameters.GetIntMemberWithDefault("ops", 0)
+    const memory = parameters.GetIntMemberWithDefault("memory", 0)
+    if ops <= 0 || memory <= 0 || memory > 1073741824 return .Err(damagedSettings())
+    const s = sealingWith(passphrase, salt, values.UlongOfI64(ops), values.UlongOfI64(memory)) else fault { return .Err(fault) }
+    s.setCheck(parameters.GetStringMemberWithDefault("check", ""))
+    const plain = s.OpenBytes(values.DecodeBase64(s.Check())) else { return .Err(wrongPassphrase()) }
+    if !plain.Equal(values.OctetsOfText(sealingCheckText())) return .Err(wrongPassphrase())
+    .Ok(s)
+}
+
+fn wrongPassphrase() values.Fault { Passphrase(tr("The passphrase is not correct")) }

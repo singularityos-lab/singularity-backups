@@ -1,0 +1,376 @@
+package backups.engine
+
+import sinty.cells
+import sinty.jsondoc
+import sinty.platform
+import sinty.streams
+import sinty.values
+import std.text as strings
+
+fn readJson(file String) Result<jsondoc.Node, values.Fault> {
+    const data = values.ReadFile(file) else fault { return .Err(fault) }
+    jsondoc.FromText(data.Text())
+}
+
+fn writeText(file String, content String) bool { values.WriteFile(file, values.OctetsOfText(content)).IsOk() }
+
+/// Writes a JSON file whole or not at all.
+fn writeJson(file String, node jsondoc.Node) Result<void, values.Fault> {
+    const tmp = file + ".part"
+    const written = values.WriteFile(tmp, values.OctetsOfText(jsondoc.ToString(node, true))) else fault { return .Err(fault) }
+    discard written
+    if moveFile(tmp, file) != 0 return .Err(Failed(fill("Cannot write %s", file)))
+    .Ok
+}
+
+fn manifestFrom(o jsondoc.Object, snapshot String) SnapshotInfo {
+    const info = NewSnapshotInfo()
+    info.SetIdValue(snapshot)
+    info.SetCreated(o.GetIntMemberWithDefault("created", ParseSnapshotId(snapshot)))
+    info.SetLabel(o.GetStringMemberWithDefault("label", ""))
+    info.SetHost(o.GetStringMemberWithDefault("host", ""))
+    info.SetFiles(values.UlongOfI64(o.GetIntMemberWithDefault("files", 0)))
+    info.SetBytes(values.UlongOfI64(o.GetIntMemberWithDefault("bytes", 0)))
+    info.SetAddedFiles(values.UlongOfI64(o.GetIntMemberWithDefault("added-files", 0)))
+    info.SetAddedBytes(values.UlongOfI64(o.GetIntMemberWithDefault("added-bytes", 0)))
+    info.SetProviders(memberTexts(o, "providers"))
+    info.SetWarnings(memberTexts(o, "warnings"))
+    info
+}
+
+fn addTexts(b jsondoc.Builder, member String, list cells.List<String>) void {
+    b.SetMemberName(member)
+    b.BeginArray()
+    for value in list.Items() { b.AddStringValue(value) }
+    b.EndArray()
+}
+
+fn manifestNode(info SnapshotInfo) jsondoc.Node {
+    const b = jsondoc.NewBuilder()
+    b.BeginObject()
+    b.SetMemberName("format")
+    b.AddIntValue(i64.From(LocalBackendFormat()))
+    b.SetMemberName("id")
+    b.AddStringValue(info.IdValue())
+    b.SetMemberName("created")
+    b.AddIntValue(info.Created())
+    b.SetMemberName("label")
+    b.AddStringValue(info.Label())
+    b.SetMemberName("host")
+    b.AddStringValue(info.Host())
+    b.SetMemberName("files")
+    b.AddIntValue(values.LongOfU64(info.Files()))
+    b.SetMemberName("bytes")
+    b.AddIntValue(values.LongOfU64(info.Bytes()))
+    b.SetMemberName("added-files")
+    b.AddIntValue(values.LongOfU64(info.AddedFiles()))
+    b.SetMemberName("added-bytes")
+    b.AddIntValue(values.LongOfU64(info.AddedBytes()))
+    addTexts(b, "providers", info.Providers())
+    addTexts(b, "warnings", info.Warnings())
+    b.SetMemberName("complete")
+    b.AddBooleanValue(true)
+    b.EndObject()
+    b.GetRoot()
+}
+
+fn writeManifest(dir String, info SnapshotInfo) Result<void, values.Fault> { writeJson(joined(dir, "manifest.json"), manifestNode(info)) }
+
+fn childOf(rel String, name String) String {
+    if rel == "" return strings.Copy(name)
+    rel + "/" + name
+}
+
+fn isFolder(path String) bool {
+    const info = quietInfo(path) else { return false }
+    info.Kind == pathKind.Folder
+}
+
+fn noSuchBackup(snapshot String) values.Fault { NotFound(fill("The backup %s does not exist", snapshot)) }
+
+fn notInBackup(path String) values.Fault { NotFound(fill("%s is not in this backup", path)) }
+
+fn newIndexes() cells.Map<String, SnapshotIndex> {
+    cells.TextMap<SnapshotIndex>(fn(value SnapshotIndex) SnapshotIndex { value.Clone() })
+}
+
+fn newTouched() cells.Map<String, cells.Set<String>> {
+    cells.TextMap<cells.Set<String>>(fn(value cells.Set<String>) cells.Set<String> { value.Clone() })
+}
+
+fn materializedFolder(root String, snapshot String) String {
+    const base = joined3(values.UserCacheDirectory(), "singularity-backups", "materialized")
+    joined3(base, platform.ComputeForText(platform.ChecksumType.Sha1, root), snapshot)
+}
+
+fn previousAmong(all cells.List<SnapshotInfo>, snapshot String) Result<String, values.Fault> {
+    for at in range(0, all.Size(), 1) {
+        if all.At(at).IdValue() != snapshot continue
+        if at == 0 return .Ok("")
+        return .Ok(all.At(at - 1).IdValue())
+    }
+    .Err(noSuchBackup(snapshot))
+}
+
+fn markParents(dirs cells.Set<String>, path String) void {
+    var parent = SnapshotIndexParentOf(path)
+    while parent != "" && dirs.Add(strings.Copy(parent)) { parent = SnapshotIndexParentOf(parent) }
+}
+
+/// Finds the folders with something inside that is not as it was in the backup before.
+fn changedDirs(current SnapshotIndex, before SnapshotIndex) cells.Set<String> {
+    const dirs = cells.TextSet()
+    if before.IsNull() return dirs
+    const breath = newBreather()
+    for at in range(0, current.Size(), 1) {
+        breath.Breathe()
+        const e = current.At(at)
+        const old = before.Lookup(e.Path())
+        if old.IsNull() || !old.SameContent(e) { markParents(dirs, e.Path()) }
+    }
+    for at in range(0, before.Size(), 1) {
+        breath.Breathe()
+        const path = before.PathAt(at)
+        if current.Lookup(path).IsNull() { markParents(dirs, path) }
+    }
+    dirs
+}
+
+/// Lists a folder with what changed since the backup before, the removed items at the end.
+fn compareFolder(
+    current SnapshotIndex,
+    before SnapshotIndex,
+    dirs cells.Set<String>,
+    snapshot String,
+    previous String,
+    path String
+) cells.List<Entry> {
+    const result = cells.Handles<Entry>()
+    for e in current.List(path).Items() {
+        const copy = e.Copy()
+        copy.SetOrigin(snapshot)
+        if !before.IsNull() { copy.SetChange(changeSince(before.Lookup(e.Path()), e, dirs)) }
+        result.Add(copy)
+    }
+    if before.IsNull() return result
+    for e in before.List(path).Items() {
+        if !current.Lookup(e.Path()).IsNull() continue
+        const gone = e.Copy()
+        gone.SetChange(Change.Removed)
+        gone.SetOrigin(previous)
+        result.Add(gone)
+    }
+    result
+}
+
+fn changeSince(old Entry, e Entry, dirs cells.Set<String>) Change {
+    if old.IsNull() return Change.Added
+    if !old.SameContent(e) return Change.Changed
+    if e.Kind() == EntryKind.Directory && dirs.Has(e.Path()) return Change.Contains
+    Change.None
+}
+
+fn totalOf(index SnapshotIndex) u64 {
+    var total u64 = 0
+    for at in range(0, index.Size(), 1) {
+        const e = index.At(at)
+        if e.Kind() == EntryKind.File { total = total + e.Size() }
+    }
+    total
+}
+
+struct meterData {
+    total u64
+    seen u64
+    last i64
+}
+
+/// Tells how much of a known amount of bytes went by, not more than ten times a second.
+struct shareMeter implements cells.Handle<shareMeter> {
+    cell cells.Cell<meterData>
+    phase String
+    progress ProgressFunc
+
+    fn Clone(self) shareMeter { shareMeter { cell = self.cell.Clone() phase = strings.Copy(self.phase) progress = self.progress.Clone() } }
+
+    fn Same(self, other shareMeter) bool { self.cell.Same(other.cell) }
+
+    fn add(self, bytes u64) f64 {
+        cells.Change<meterData, f64>(
+            self.cell,
+            fn(&data meterData) f64 capture(bytes) {
+                data.seen = data.seen + bytes
+                if data.total == 0 return 1.0
+                values.RealOfU64(data.seen) / values.RealOfU64(data.total)
+            }
+        )
+    }
+
+    fn due(self) bool {
+        cells.Change<meterData, bool>(
+            self.cell,
+            fn(&data meterData) bool {
+                const now = values.MonotonicMicros()
+                if now - data.last <= 100000 return false
+                data.last = now
+                true
+            }
+        )
+    }
+
+    fn step(self, item String) SealStep {
+        const inner = self.Clone()
+        const name = strings.Copy(item)
+        NewSealStep(
+            fn(bytes u64) void capture($inner, $name) {
+                const share = inner.add(bytes)
+                if !inner.progress.IsNull() && inner.due() { inner.progress.Call(share, inner.phase, name) }
+            }
+        )
+    }
+}
+
+fn newShareMeter(total u64, phase String, progress ProgressFunc) shareMeter {
+    shareMeter {
+        cell = cells.NewCell<meterData>(meterData { total = total seen = 0 last = 0 })
+        phase = strings.Copy(phase)
+        progress = progress.Clone()
+    }
+}
+
+/// Keeps the list of the damaged files next to a backup, so that the next one copies them again.
+fn markDamaged(marker String, result VerifyResult) void {
+    if result.Ok() {
+        removeFile(marker)
+        return
+    }
+    const lines = result.Damaged().Copy()
+    lines.AddAll(result.Missing())
+    discard writeText(marker, cells.Join("\n", lines) + "\n")
+}
+
+/// Copies the content of an entry to a new file and waits until it is on the disk.
+fn copyOut(source String, e Entry, target String) Result<void, values.Fault> {
+    const pump = openPump(source, true, target, true, pumpPlain(), 0) else trouble {
+        if trouble.Stage == pumpReadFailed() {
+            return .Err(Failed(fill2("Cannot read %s from the backup: %s", e.Path(), errorText(trouble.Code))))
+        }
+        return .Err(Failed(fill2("Cannot restore %s: %s", e.Path(), errorText(trouble.Code))))
+    }
+    const ended = runPump(pump, never(), NoSealStep())
+    const good = ended.IsNone() && nativePumpSync(pump.handle) == 0
+    discard pump.Close()
+    if !good return .Err(Failed(fill("Cannot restore %s", e.Path())))
+    .Ok
+}
+
+fn dressFile(path String, e Entry, attrs XattrSet) void {
+    setMode(path, e.Mode())
+    const a = attrs.Lookup(e.Path())
+    if !a.IsNull() { discard XattrSetApply(path, a) }
+    setMtime(path, e.MtimeNs())
+}
+
+fn cannotRestore(e Entry, code i32) values.Fault { Failed(fill2("Cannot restore %s: %s", e.Path(), errorText(code))) }
+
+/// Puts one entry in its place through a hidden file next to it.
+fn restoreEntry(
+    e Entry,
+    dest String,
+    merge bool,
+    attrs XattrSet,
+    content fn(Entry, String) Result<void, values.Fault>
+) Result<void, values.Fault> {
+    match quietInfo(dest) {
+        Some(info): {
+            if !merge return .Err(Failed(fill("%s already exists", dest)))
+            if info.Kind == pathKind.Folder return .Err(Failed(fill("%s is a folder", dest)))
+        }
+        None: {}
+    }
+    const tmp = joined(values.DirectoryName(dest), "." + values.BaseName(dest) + ".restoring")
+    removeFile(tmp)
+    if e.Kind() == EntryKind.Symlink {
+        const made = makeSymlink(e.Target(), tmp)
+        if made != 0 return .Err(cannotRestore(e, made))
+    } else {
+        content(e, tmp) else fault {
+            removeFile(tmp)
+            return .Err(fault)
+        }
+        dressFile(tmp, e, attrs)
+    }
+    const code = moveFile(tmp, dest)
+    if code != 0 {
+        removeFile(tmp)
+        return .Err(cannotRestore(e, code))
+    }
+    .Ok
+}
+
+fn prepareFolder(target String, merge bool) Result<void, values.Fault> {
+    match quietInfo(target) {
+        Some(info): {
+            if merge && info.Kind == pathKind.Folder return .Ok
+            return .Err(Failed(fill("%s already exists", target)))
+        }
+        None: {}
+    }
+    const code = makeFolders(target, 448)
+    if code != 0 return .Err(Failed(fill2("Cannot create %s: %s", target, errorText(code))))
+    .Ok
+}
+
+/// Tells whether an error ends a whole restore and not only the file it happened on.
+fn endsRestore(fault values.Fault) bool { IsBackupError(fault, "CANCELLED") || IsBackupError(fault, "UNAVAILABLE") }
+
+/// Restores an entry with all that is inside it; the content of the files comes from the closure.
+fn restoreTree(
+    index SnapshotIndex,
+    attrs XattrSet,
+    path String,
+    target String,
+    merge bool,
+    cancellable streams.Cancellable,
+    content fn(Entry, String) Result<void, values.Fault>
+) Result<void, values.Fault> {
+    const top = index.Lookup(path)
+    if top.IsNull() return .Err(notInBackup(path))
+    if top.Kind() != EntryKind.Directory return restoreEntry(top, target, merge, attrs, content)
+    prepareFolder(target, merge) else fault { return .Err(fault) }
+    const head = path + "/"
+    const dirs = cells.Handles<Entry>()
+    const places = cells.Texts()
+    dirs.Add(top.Clone())
+    places.Add(strings.Copy(target))
+    var failures = 0
+    const breath = newBreather()
+    for at in range(0, index.Size(), 1) {
+        breath.Breathe()
+        const full = index.PathAt(at)
+        if !startsWith(full, head) continue
+        if cancellable.IsCancelled() return .Err(Cancelled(tr("Cancelled")))
+        const e = index.At(at)
+        const dest = joined(target, from(full, cells.Length(head)))
+        if e.Kind() == EntryKind.Directory {
+            const code = makeFolder(dest, 448)
+            if code != 0 && code != alreadyExists() {
+                failures = failures + 1
+                continue
+            }
+            dirs.Add(e)
+            places.Add(dest)
+            continue
+        }
+        restoreEntry(e, dest, merge, attrs, content) else fault {
+            if endsRestore(fault) return .Err(fault)
+            failures = failures + 1
+        }
+    }
+    for back in range(0, dirs.Size(), 1) {
+        const at = dirs.Size() - 1 - back
+        dressFile(places.At(at), dirs.At(at), attrs)
+    }
+    if failures > 0 return .Err(notRestored(failures))
+    .Ok
+}

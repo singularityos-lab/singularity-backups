@@ -1,0 +1,1171 @@
+package backups.engine
+
+import sinty.appcore
+import sinty.cells
+import sinty.i18n
+import sinty.jsondoc
+import sinty.platform
+import sinty.streams
+import sinty.values
+import std.format
+import std.text as strings
+
+struct localBackendData {
+    root String
+    snapshotsDir String
+    partialDir String
+    objectsDir String
+    links bool
+    store String
+    requestedStore String
+    lockFd i32
+    indexes cells.Map<String, SnapshotIndex>
+    indexOrder cells.List<String>
+    manifests cells.Map<String, SnapshotInfo>
+    touched cells.Map<String, cells.Set<String>>
+    lastAnchorCopies u64
+    linkLimit u32
+    referenceChunk i32
+}
+
+/// A file, folder or link on its way into a backup.
+struct workItem {
+    source String
+    rel String
+    kind EntryKind
+    mode u32
+    size u64
+    mtimeNs i64
+    target String
+    linkFrom String
+    digest String
+    reuse bool
+    xattrs appcore.Variant
+}
+
+fn newWorkItem(source String, rel String, kind EntryKind, info pathInfo) workItem {
+    workItem {
+        source = strings.Copy(source)
+        rel = strings.Copy(rel)
+        kind = kind
+        mode = info.Mode
+        size = 0
+        mtimeNs = info.MtimeNs
+        target = ""
+        linkFrom = ""
+        digest = ""
+        reuse = false
+        xattrs = appcore.NoVariant()
+    }
+}
+
+struct runData {
+    toCopy u64
+    totalBytes u64
+    copied u64
+    streamed u64
+    addedFiles u64
+    anchorCopies u64
+    totalItems i32
+    done i32
+    lastReport i64
+}
+
+/// Everything that one backup needs while it is made.
+struct backupRun implements cells.Handle<backupRun> {
+    plan BackupPlan
+    cancellable streams.Cancellable
+    progress ProgressFunc
+    previousIndex SnapshotIndex
+    previousId String
+    damaged cells.Set<String>
+    warnings cells.List<String>
+    anchors cells.Map<String, String>
+    index IndexWriter
+    attrs XattrSet
+    tree String
+    incoming String
+    breath breather
+    counts cells.Cell<runData>
+
+    fn Clone(self) backupRun {
+        backupRun {
+            plan = self.plan.Clone()
+            cancellable = self.cancellable.Clone()
+            progress = self.progress.Clone()
+            previousIndex = self.previousIndex.Clone()
+            previousId = strings.Copy(self.previousId)
+            damaged = self.damaged.Clone()
+            warnings = self.warnings.Clone()
+            anchors = self.anchors.Clone()
+            index = self.index.Clone()
+            attrs = self.attrs.Clone()
+            tree = strings.Copy(self.tree)
+            incoming = strings.Copy(self.incoming)
+            breath = self.breath.Clone()
+            counts = self.counts.Clone()
+        }
+    }
+
+    fn Same(self, other backupRun) bool { self.counts.Same(other.counts) }
+
+    fn alter(self, change fn(&runData) void) void { self.counts.Edit(change) }
+
+    fn sum(self, compute fn(runData) u64) u64 { cells.Read<runData, u64>(self.counts, compute) }
+
+    fn toCopy(self) u64 { self.sum(fn(data runData) u64 { data.toCopy }) }
+
+    fn copied(self) u64 { self.sum(fn(data runData) u64 { data.copied }) }
+
+    fn streamed(self) u64 { self.sum(fn(data runData) u64 { data.streamed }) }
+
+    fn countItem(self) void { self.alter(fn(&data runData) void { data.totalItems = data.totalItems + 1 }) }
+
+    fn warn(self, template String, first String, second String) void { self.warnings.Add(fill2(template, first, second)) }
+
+    fn share(self) f64 {
+        cells.Read<runData, f64>(
+            self.counts,
+            fn(data runData) f64 {
+                const moved = data.copied if data.copied > data.streamed else data.streamed
+                if data.toCopy > 0 return clampShare(values.RealOfU64(moved) / values.RealOfU64(data.toCopy))
+                const total = data.totalItems if data.totalItems > 1 else 1
+                clampShare(f64.From(data.done) / f64.From(total))
+            }
+        )
+    }
+
+    fn report(self, item String) void {
+        const now = values.MonotonicMicros()
+        const due = cells.Change<runData, bool>(
+            self.counts,
+            fn(&data runData) bool capture(now) {
+                if now - data.lastReport <= 100000 return false
+                data.lastReport = now
+                true
+            }
+        )
+        if due { self.progress.Call(self.share(), "copying", item) }
+    }
+
+    fn checkCancel(self) Result<void, values.Fault> {
+        self.breath.Breathe()
+        if self.cancellable.IsCancelled() return .Err(backupCancelled())
+        .Ok
+    }
+}
+
+fn backupCancelled() values.Fault { Cancelled(tr("The backup was cancelled")) }
+
+/// The code of a copy that was cancelled, out of the range of the system errors.
+fn copyCancelled() i32 { -1 }
+
+struct copyOutcome {
+    Code i32
+    Digest String
+}
+
+fn copyFailed(code i32) copyOutcome { copyOutcome { Code = code Digest = "" } }
+
+/// Keeps backups in a folder: as trees with hard links, or as files named by their content.
+struct LocalBackend implements cells.Handle<LocalBackend> {
+    cell cells.Cell<localBackendData>
+
+    fn Clone(self) LocalBackend { LocalBackend { cell = self.cell.Clone() } }
+
+    fn Same(self, other LocalBackend) bool { self.cell.Same(other.cell) }
+
+    fn IsNull(self) bool { self.cell.IsNull() }
+
+    fn Id(self) u64 { self.cell.Id() }
+
+    fn AsBackend(self) Backend { Backend { kind = .Local(self.Clone()) } }
+
+    fn IdValue(self) String { "local" }
+
+    fn root(self) String { cells.Read(self.cell, fn(data localBackendData) String { strings.Copy(data.root) }) }
+
+    fn snapshotsDir(self) String { cells.Read(self.cell, fn(data localBackendData) String { strings.Copy(data.snapshotsDir) }) }
+
+    fn partialDir(self) String { cells.Read(self.cell, fn(data localBackendData) String { strings.Copy(data.partialDir) }) }
+
+    fn objectsDir(self) String { cells.Read(self.cell, fn(data localBackendData) String { strings.Copy(data.objectsDir) }) }
+
+    fn links(self) bool { cells.Read(self.cell, fn(data localBackendData) bool { data.links }) }
+
+    fn indexes(self) cells.Map<String, SnapshotIndex> {
+        cells.Read(self.cell, fn(data localBackendData) cells.Map<String, SnapshotIndex> { data.indexes.Clone() })
+    }
+
+    fn indexOrder(self) cells.List<String> { cells.Read(self.cell, fn(data localBackendData) cells.List<String> { data.indexOrder.Clone() }) }
+
+    fn manifests(self) cells.Map<String, SnapshotInfo> {
+        cells.Read(self.cell, fn(data localBackendData) cells.Map<String, SnapshotInfo> { data.manifests.Clone() })
+    }
+
+    fn touched(self) cells.Map<String, cells.Set<String>> {
+        cells.Read(self.cell, fn(data localBackendData) cells.Map<String, cells.Set<String>> { data.touched.Clone() })
+    }
+
+    fn Location(self) String { self.root() }
+
+    fn SupportsDedup(self) bool { self.links() || self.objectsMode() }
+
+    fn RequestedStore(self) String { cells.Read(self.cell, fn(data localBackendData) String { strings.Copy(data.requestedStore) }) }
+
+    fn SetRequestedStore(self, value String) void {
+        self.cell.Edit(fn(&data localBackendData) void capture(value) { data.requestedStore = strings.Copy(value) })
+    }
+
+    fn StoreMode(self) String { cells.Read(self.cell, fn(data localBackendData) String { strings.Copy(data.store) }) }
+
+    fn LastAnchorCopies(self) u64 { cells.Read(self.cell, fn(data localBackendData) u64 { data.lastAnchorCopies }) }
+
+    /// The most links a file may get, 0 for the limit of the disk.
+    fn LinkLimit(self) u32 { cells.Read(self.cell, fn(data localBackendData) u32 { data.linkLimit }) }
+
+    fn SetLinkLimit(self, value u32) void { self.cell.Edit(fn(&data localBackendData) void capture(value) { data.linkLimit = value }) }
+
+    fn ReferenceChunk(self) i32 { cells.Read(self.cell, fn(data localBackendData) i32 { data.referenceChunk }) }
+
+    fn SetReferenceChunk(self, value i32) void { self.cell.Edit(fn(&data localBackendData) void capture(value) { data.referenceChunk = value }) }
+
+    fn objectsMode(self) bool { cells.Read(self.cell, fn(data localBackendData) bool { data.store == "objects" }) }
+
+    fn setStore(self, links bool, store String) void {
+        self.cell.Edit(
+            fn(&data localBackendData) void capture(links, store) {
+                data.links = links
+                data.store = strings.Copy(store)
+            }
+        )
+    }
+
+    fn Open(self, location String) Result<void, values.Fault> {
+        self.cell.Edit(
+            fn(&data localBackendData) void capture(location) {
+                data.root = strings.Copy(location)
+                data.snapshotsDir = joined(location, "snapshots")
+                data.partialDir = joined3(location, "snapshots", ".partial")
+                data.objectsDir = joined(location, "objects")
+            }
+        )
+        if makeFolders(self.partialDir(), 448) != 0 || makeFolders(self.objectsDir(), 448) != 0 return .Err(self.notWritable())
+        const file = joined(location, "repository.json")
+        if values.FileExists(file) {
+            const node = readJson(file) else fault { return .Err(fault) }
+            const o = node.GetObject()
+            if o.IsNull() return .Err(Corrupt(tr("The backup engine returned no data")))
+            if o.GetIntMemberWithDefault("format", 1) > i64.From(LocalBackendFormat()) {
+                return .Err(Unsupported(tr("These backups were made by a newer version of Backups")))
+            }
+            const store = "objects" if o.GetStringMemberWithDefault("store", "tree") == "objects" else "tree"
+            self.setStore(o.GetBooleanMemberWithDefault("links", true), store)
+            return .Ok
+        }
+        const links = self.probeLinks()
+        const store = "objects" if self.RequestedStore() == "objects" || !links else "tree"
+        self.setStore(links, store)
+        const b = jsondoc.NewBuilder()
+        b.BeginObject()
+        b.SetMemberName("format")
+        b.AddIntValue(i64.From(LocalBackendFormat()))
+        b.SetMemberName("engine")
+        b.AddStringValue("singularity-backups")
+        b.SetMemberName("created")
+        b.AddIntValue(platform.DateTimeNowUtc().ToUnix())
+        b.SetMemberName("links")
+        b.AddBooleanValue(links)
+        b.SetMemberName("store")
+        b.AddStringValue(store)
+        b.SetMemberName("uuid")
+        b.AddStringValue(values.NewUuid())
+        b.EndObject()
+        writeJson(file, b.GetRoot())
+    }
+
+    fn notWritable(self) values.Fault { Unavailable(fill("Cannot write to %s", self.root())) }
+
+    fn probeLinks(self) bool {
+        const first = joined(self.root(), ".probe-" + values.NewUuid())
+        const second = first + ".link"
+        const ok = writeText(first, "probe") && hardLink(first, second) == 0
+        removeFile(second)
+        removeFile(first)
+        ok
+    }
+
+    fn acquire(self) Result<void, values.Fault> {
+        const lock = takeLock(joined(self.root(), ".lock"))
+        if lock == -1 return .Err(self.notWritable())
+        if lock == -2 return .Err(Busy(tr("Another backup is using this disk")))
+        self.cell.Edit(fn(&data localBackendData) void capture(lock) { data.lockFd = lock })
+        .Ok
+    }
+
+    fn release(self) void {
+        self.cell.Edit(
+            fn(&data localBackendData) void {
+                if data.lockFd >= 0 { dropLock(data.lockFd) }
+                data.lockFd = -1
+            }
+        )
+    }
+
+    fn snapshotPath(self, snapshot String) String { joined(self.snapshotsDir(), snapshot) }
+
+    fn objectPath(self, digest String) String { joined3(self.objectsDir(), cells.Substring(digest, 0, 2), digest) }
+
+    fn contentPath(self, snapshot String, e Entry) String {
+        if self.objectsMode() && e.Kind() == EntryKind.File && cells.Length(e.Digest()) > 2 return self.objectPath(e.Digest())
+        self.treePath(snapshot, e.Path())
+    }
+
+    fn treePath(self, snapshot String, path String) String {
+        const tree = joined(self.snapshotPath(snapshot), "tree")
+        if path == "" return tree
+        joined(tree, path)
+    }
+
+    fn ListSnapshots(self) Result<cells.List<SnapshotInfo>, values.Fault> {
+        const list = cells.Handles<SnapshotInfo>()
+        var code i32 = 0
+        const names = sortedNames(self.snapshotsDir(), &code)
+        if code != 0 return .Err(Unavailable(fill("Can't read the backups at %s", self.root())))
+        for name in names.Items() {
+            if startsWith(name, ".") continue
+            const info = self.readManifest(name)
+            if !info.IsNull() { list.Add(info) }
+        }
+        sortSnapshots(list)
+        .Ok(list)
+    }
+
+    fn readManifest(self, snapshot String) SnapshotInfo {
+        const manifests = self.manifests()
+        if manifests.Has(snapshot) return manifests.At(snapshot)
+        const node = readJson(joined(self.snapshotPath(snapshot), "manifest.json")) else { return NoSnapshotInfo() }
+        const o = node.GetObject()
+        if o.IsNull() || !o.GetBooleanMemberWithDefault("complete", false) return NoSnapshotInfo()
+        const info = manifestFrom(o, snapshot)
+        manifests.Set(strings.Copy(snapshot), info.Clone())
+        info
+    }
+
+    /// Returns the index of a backup; the last six stay open.
+    fn IndexFor(self, snapshot String) Result<SnapshotIndex, values.Fault> {
+        const indexes = self.indexes()
+        if indexes.Has(snapshot) return .Ok(indexes.At(snapshot))
+        const file = joined(self.snapshotPath(snapshot), "index")
+        if !values.FileExists(file) return .Err(noSuchBackup(snapshot))
+        const index = SnapshotIndexLoad(file) else fault { return .Err(fault) }
+        indexes.Set(strings.Copy(snapshot), index.Clone())
+        const order = self.indexOrder()
+        order.Add(strings.Copy(snapshot))
+        while order.Size() > 6 {
+            const oldest = order.RemoveAt(0)
+            discard indexes.Unset(oldest)
+            discard self.touched().Unset(oldest)
+        }
+        .Ok(index)
+    }
+
+    fn reusable(self, run backupRun, rel String, info pathInfo) Entry {
+        if !self.SupportsDedup() || run.previousIndex.IsNull() || run.damaged.Has(rel) return NoEntry()
+        const old = run.previousIndex.Lookup(rel)
+        if old.IsNull() || old.Kind() != EntryKind.File || old.Size() != info.Size return NoEntry()
+        if old.MtimeNs() != info.MtimeNs || old.Mode() != info.Mode return NoEntry()
+        if self.objectsMode() && cells.Length(old.Digest()) <= 2 return NoEntry()
+        old
+    }
+
+    fn measure(self, source SourceRoot, dir String, rel String, run backupRun) Result<void, values.Fault> {
+        for name in folderNames(dir).Items() {
+            run.checkCancel() else fault { return .Err(fault) }
+            const childRel = childOf(rel, name)
+            if source.leavesOut(childRel) continue
+            const full = joined(dir, name)
+            const info = quietInfo(full) else { continue }
+            if info.Kind == pathKind.Folder {
+                run.countItem()
+                self.measure(source, full, childRel, run) else fault { return .Err(fault) }
+                continue
+            }
+            if info.Kind == pathKind.File {
+                run.countItem()
+                if self.reusable(run, source.Prefix() + "/" + childRel, info).IsNull() {
+                    const size = info.Size
+                    run.alter(fn(&data runData) void capture(size) { data.toCopy = data.toCopy + size })
+                }
+                continue
+            }
+            if info.Kind == pathKind.Link { run.countItem() }
+        }
+        .Ok
+    }
+
+    fn walk(self, source SourceRoot, dir String, rel String, run backupRun) Result<void, values.Fault> {
+        var code i32 = 0
+        const names = sortedNames(dir, &code)
+        if code != 0 {
+            run.warn("Skipped %s: %s", rel, errorText(code))
+            return .Ok
+        }
+        for name in names.Items() {
+            run.checkCancel() else fault { return .Err(fault) }
+            const childRel = childOf(rel, name)
+            if source.leavesOut(childRel) continue
+            const full = joined(dir, name)
+            var trouble i32 = 0
+            const info = linkInfo(full, &trouble) else {
+                run.warn("Skipped %s: %s", childRel, errorText(trouble))
+                continue
+            }
+            const place = source.Prefix() + "/" + childRel
+            if info.Kind == pathKind.Folder {
+                var item = newWorkItem(full, place, EntryKind.Directory, info)
+                item.xattrs = XattrSetRead(full)
+                self.process(run, &item) else fault { return .Err(fault) }
+                self.walk(source, full, childRel, run) else fault { return .Err(fault) }
+                self.finishDir(run, item)
+                continue
+            }
+            if info.Kind == pathKind.File {
+                var item = newWorkItem(full, place, EntryKind.File, info)
+                item.xattrs = XattrSetRead(full)
+                item.size = info.Size
+                const old = self.reusable(run, place, info)
+                if !old.IsNull() {
+                    if !self.objectsMode() { item.linkFrom = self.treePath(run.previousId, place) }
+                    item.reuse = true
+                    item.digest = old.Digest()
+                }
+                self.process(run, &item) else fault { return .Err(fault) }
+                continue
+            }
+            if info.Kind == pathKind.Link {
+                var item = newWorkItem(full, place, EntryKind.Symlink, info)
+                item.target = readLink(full, &trouble)
+                if trouble != 0 {
+                    run.warn("Skipped %s: %s", childRel, errorText(trouble))
+                    continue
+                }
+                self.process(run, &item) else fault { return .Err(fault) }
+            }
+        }
+        .Ok
+    }
+
+    fn finishDir(self, run backupRun, item workItem) void {
+        if self.objectsMode() return
+        const dest = joined(run.tree, item.rel)
+        setMode(dest, item.mode | 448)
+        setMtime(dest, item.mtimeNs)
+    }
+
+    fn record(self, run backupRun, item workItem) void {
+        if !item.xattrs.IsNull() { run.attrs.Add(item.rel, item.xattrs) }
+        run.index.AddFields(item.rel, item.kind, item.mode, item.size, item.mtimeNs, item.digest, item.target)
+        if item.kind == EntryKind.File {
+            const size = item.size
+            run.alter(fn(&data runData) void capture(size) { data.totalBytes = data.totalBytes + size })
+        }
+        run.report(item.rel)
+    }
+
+    fn waitAtGate(self, run backupRun, item String) Result<void, values.Fault> {
+        run.checkCancel() else fault { return .Err(fault) }
+        const gate = run.plan.Gate()
+        if gate.IsNull() || !gate.IsPaused() return .Ok
+        const moved = run.streamed() if self.objectsMode() else run.copied()
+        const total = run.toCopy()
+        const share = clampShare(values.RealOfU64(moved) / values.RealOfU64(total)) if total > 0 else 0.0
+        run.progress.Call(share, "paused", item)
+        discard gate.Wait(run.cancellable)
+        run.checkCancel()
+    }
+
+    fn process(self, run backupRun, &item workItem) Result<void, values.Fault> {
+        self.waitAtGate(run, item.rel) else fault { return .Err(fault) }
+        run.alter(fn(&data runData) void { data.done = data.done + 1 })
+        const kept = self.take(run, &item) else fault { return .Err(fault) }
+        if kept { self.record(run, item) }
+        .Ok
+    }
+
+    /// Brings an item into the backup, false when it had to be skipped.
+    fn take(self, run backupRun, &item workItem) Result<bool, values.Fault> {
+        if self.objectsMode() {
+            if item.kind != EntryKind.File return .Ok(true)
+            const code = self.storeObject(run, &item)
+            if code == copyCancelled() return .Err(backupCancelled())
+            if code == 0 return .Ok(true)
+            run.warn("Skipped %s: %s", item.rel, errorText(code))
+            return .Ok(false)
+        }
+        const dest = joined(run.tree, item.rel)
+        if item.kind == EntryKind.Directory {
+            const code = makeFolder(dest, 448)
+            if code != 0 && code != alreadyExists() return .Err(Failed(fill2("Cannot create %s: %s", item.rel, errorText(code))))
+            return .Ok(true)
+        }
+        if item.kind == EntryKind.Symlink {
+            const code = makeSymlink(item.target, dest)
+            if code == 0 return .Ok(true)
+            run.warn("Skipped %s: %s", item.rel, errorText(code))
+            return .Ok(false)
+        }
+        self.takeFile(run, &item, dest)
+    }
+
+    fn takeFile(self, run backupRun, &item workItem, dest String) Result<bool, values.Fault> {
+        const linkError = self.makeLink(item.linkFrom, dest) if item.linkFrom != "" else -1
+        if linkError == 0 return .Ok(true)
+        const anchor = linkError == tooManyLinks() && cells.Length(item.digest) > 2
+        if anchor && self.linkShared(run, item.digest, dest) return .Ok(true)
+        const inner = run.Clone()
+        const rel = strings.Copy(item.rel)
+        const step = NewSealStep(
+            fn(bytes u64) void capture($inner, $rel, anchor) {
+                if anchor return
+                inner.alter(fn(&data runData) void capture(bytes) { data.copied = data.copied + bytes })
+                inner.report(rel)
+            }
+        )
+        const outcome = copyIn(item, dest, run.cancellable, step)
+        if outcome.Code == copyCancelled() return .Err(backupCancelled())
+        if outcome.Code != 0 {
+            run.warn("Skipped %s: %s", item.rel, errorText(outcome.Code))
+            return .Ok(false)
+        }
+        if anchor && outcome.Digest == item.digest {
+            self.adoptAnchor(run, item.digest, dest)
+            run.alter(fn(&data runData) void { data.anchorCopies = data.anchorCopies + 1 })
+            return .Ok(true)
+        }
+        item.digest = strings.Copy(outcome.Digest)
+        run.alter(fn(&data runData) void { data.addedFiles = data.addedFiles + 1 })
+        if run.plan.Deduplicate() && self.links() { self.deduplicate(run, dest, item.digest) }
+        .Ok(true)
+    }
+
+    fn CreateSnapshot(
+        self,
+        plan BackupPlan,
+        roots cells.List<SourceRoot>,
+        cancellable streams.Cancellable,
+        progress ProgressFunc
+    ) Result<SnapshotInfo, values.Fault> {
+        self.acquire() else fault { return .Err(fault) }
+        const made = self.runBackup(plan, roots, cancellable, progress)
+        self.release()
+        made
+    }
+
+    fn runBackup(
+        self,
+        plan BackupPlan,
+        roots cells.List<SourceRoot>,
+        cancellable streams.Cancellable,
+        progress ProgressFunc
+    ) Result<SnapshotInfo, values.Fault> {
+        progress.Call(0.0, "scanning", "")
+        const existing = self.ListSnapshots() else fault { return .Err(fault) }
+        const previousId = existing.At(existing.Size() - 1).IdValue() if existing.Size() > 0 else ""
+        const now = platform.DateTimeNowUtc()
+        const id = self.freeId(SnapshotIdFor(now))
+        const partial = joined(self.partialDir(), id)
+        self.clearPartial()
+        const tree = joined(partial, "tree")
+        if makeFolders(partial if self.objectsMode() else tree, 448) != 0 return .Err(self.notWritable())
+        var run = backupRun {
+            plan = plan.Clone()
+            cancellable = cancellable.Clone()
+            progress = progress.Clone()
+            previousIndex = self.quietIndex(previousId)
+            previousId = strings.Copy(previousId)
+            damaged = self.damagedOf(previousId)
+            warnings = plan.Notes().Copy()
+            anchors = cells.TextTable()
+            index = NoIndexWriter()
+            attrs = NewXattrSet()
+            tree = tree
+            incoming = joined(self.objectsDir(), ".incoming")
+            breath = newBreather()
+            counts = cells.NewCell<runData>(
+                runData {
+                    toCopy = 0
+                    totalBytes = 0
+                    copied = 0
+                    streamed = 0
+                    addedFiles = 0
+                    anchorCopies = 0
+                    totalItems = 0
+                    done = 0
+                    lastReport = 0
+                }
+            )
+        }
+        const sources = self.measureRoots(run, roots) else fault {
+            removeTree(partial)
+            return .Err(fault)
+        }
+        self.ensureSpace(run.toCopy(), previousId, progress) else fault { return .Err(fault) }
+        const writer = NewIndexWriter(joined(partial, "index")) else fault { return .Err(fault) }
+        run.index = writer
+        if self.objectsMode() {
+            self.expireResumeParts()
+            removeTree(run.incoming)
+            discard makeFolders(run.incoming, 448)
+        }
+        self.copyRoots(run, sources) else fault {
+            run.index.Abandon()
+            if self.objectsMode() { removeTree(run.incoming) }
+            removeTree(partial)
+            return .Err(fault)
+        }
+        progress.Call(1.0, "finishing", "")
+        if self.objectsMode() { removeTree(run.incoming) }
+        const files = run.index.Count()
+        run.index.Finish() else fault { return .Err(fault) }
+        const anchorCopies = run.sum(fn(data runData) u64 { data.anchorCopies })
+        self.cell.Edit(fn(&data localBackendData) void capture(anchorCopies) { data.lastAnchorCopies = anchorCopies })
+        if run.attrs.Size() > 0 { run.attrs.Save(joined(partial, "xattrs")) else fault { return .Err(fault) } }
+        const info = NewSnapshotInfo()
+        info.SetIdValue(id)
+        info.SetCreated(now.ToUnix())
+        info.SetLabel(plan.Label())
+        info.SetHost(plan.Host())
+        info.SetFiles(values.UlongOfI32(files))
+        info.SetBytes(run.sum(fn(data runData) u64 { data.totalBytes }))
+        info.SetAddedFiles(run.sum(fn(data runData) u64 { data.addedFiles }))
+        info.SetAddedBytes(run.copied())
+        const used = cells.Texts()
+        for source in sources.Items() { used.Add(source.Prefix()) }
+        info.SetProviders(used)
+        info.SetWarnings(run.warnings.Slice(0, smaller(run.warnings.Size(), 200)))
+        writeManifest(partial, info) else fault { return .Err(fault) }
+        const code = moveFile(partial, self.snapshotPath(id))
+        if code != 0 return .Err(Failed(fill("Cannot finish the backup: %s", errorText(code))))
+        self.updateLatest(id)
+        self.retire(plan, id, progress) else fault { return .Err(fault) }
+        self.measureUsage()
+        .Ok(info)
+    }
+
+    /// Removes the backups that the plan no longer keeps.
+    fn retire(self, plan BackupPlan, id String, progress ProgressFunc) Result<void, values.Fault> {
+        const all = self.ListSnapshots() else fault { return .Err(fault) }
+        const doomed = RetentionDoomed(all, plan.Retention(), plan.KeepLast(), platform.DateTimeNowUtc().ToUnix(), platform.TimeZoneLocal())
+        if doomed.Size() == 0 return .Ok
+        progress.Call(1.0, "pruning", "")
+        for d in doomed.Items() {
+            if d != id { self.removeSnapshot(d) }
+        }
+        self.collectObjects()
+        .Ok
+    }
+
+    fn freeId(self, wanted String) String {
+        var id = strings.Copy(wanted)
+        var suffix = 2
+        while values.FileExists(self.snapshotPath(id)) {
+            id = wanted + "-" + format.I32(suffix)
+            suffix = suffix + 1
+        }
+        id
+    }
+
+    fn quietIndex(self, snapshot String) SnapshotIndex {
+        if snapshot == "" return NoSnapshotIndex()
+        const index = self.IndexFor(snapshot) else { return NoSnapshotIndex() }
+        index
+    }
+
+    /// Reads the files that the last check found damaged in a backup.
+    fn damagedOf(self, snapshot String) cells.Set<String> {
+        const found = cells.TextSet()
+        if snapshot == "" return found
+        const data = values.ReadFile(joined(self.snapshotPath(snapshot), "damaged")) else { return found }
+        for line in cells.Split(data.Text(), "\n", 0).Items() {
+            if line != "" { discard found.Add(strings.Copy(line)) }
+        }
+        found
+    }
+
+    fn measureRoots(self, run backupRun, roots cells.List<SourceRoot>) Result<cells.List<SourceRoot>, values.Fault> {
+        const sources = cells.Handles<SourceRoot>()
+        for source in roots.Items() {
+            if !isFolder(source.Path()) {
+                run.warnings.Add(fill("Skipped %s: the folder is missing", source.Prefix()))
+                continue
+            }
+            sources.Add(source.Clone())
+            run.countItem()
+            self.measure(source, source.Path(), "", run) else fault { return .Err(fault) }
+        }
+        .Ok(sources)
+    }
+
+    fn copyRoots(self, run backupRun, sources cells.List<SourceRoot>) Result<void, values.Fault> {
+        for source in sources.Items() {
+            const path = source.Path()
+            const info = quietInfo(path) else { continue }
+            var top = newWorkItem(path, source.Prefix(), EntryKind.Directory, info)
+            top.xattrs = XattrSetRead(path)
+            self.process(run, &top) else fault { return .Err(fault) }
+            self.walk(source, path, "", run) else fault { return .Err(fault) }
+            self.finishDir(run, top)
+        }
+        .Ok
+    }
+
+    /// Puts a file among the objects under the name of its content, and gives an error code.
+    fn storeObject(self, run backupRun, &item workItem) i32 {
+        if item.reuse && cells.Length(item.digest) > 2 && values.FileExists(self.objectPath(item.digest)) return 0
+        const tmp = cells.Or(self.resumePath(item), joined(run.incoming, values.NewUuid()))
+        const inner = run.Clone()
+        const rel = strings.Copy(item.rel)
+        const step = NewSealStep(
+            fn(bytes u64) void capture($inner, $rel) {
+                inner.alter(fn(&data runData) void capture(bytes) { data.streamed = data.streamed + bytes })
+                inner.report(rel)
+            }
+        )
+        const outcome = copyIn(item, tmp, run.cancellable, step)
+        if outcome.Code != 0 return outcome.Code
+        item.digest = strings.Copy(outcome.Digest)
+        const target = self.objectPath(item.digest)
+        if values.FileExists(target) {
+            removeFile(tmp)
+            return 0
+        }
+        discard makeFolder(values.DirectoryName(target), 448)
+        const code = moveFile(tmp, target)
+        if code != 0 {
+            removeFile(tmp)
+            return code
+        }
+        const size = item.size
+        run.alter(
+            fn(&data runData) void capture(size) {
+                data.addedFiles = data.addedFiles + 1
+                data.copied = data.copied + size
+            }
+        )
+        0
+    }
+
+    fn resumePath(self, item workItem) Option<String> {
+        if values.LongOfU64(item.size) < LocalBackendResumeThreshold() return .None
+        const dir = joined(self.objectsDir(), ".resume")
+        if makeFolders(dir, 448) != 0 return .None
+        const key = item.source + "\n" + format.U64(item.size) + "\n" + format.I64(item.mtimeNs)
+        .Some(joined(dir, platform.ComputeForText(platform.ChecksumType.Sha256, key) + ".part"))
+    }
+
+    fn expireResumeParts(self) void {
+        const dir = joined(self.objectsDir(), ".resume")
+        const oldest = values.RealMicros() - resumeMaxAge()
+        for name in folderNames(dir).Items() {
+            const path = joined(dir, name)
+            const info = targetInfo(path) else { continue }
+            if info.MtimeNs / 1000000000 * 1000000 < oldest { removeFile(path) }
+        }
+    }
+
+    fn makeLink(self, source String, target String) i32 {
+        const limit = self.LinkLimit()
+        if limit > 0 {
+            match quietInfo(source) {
+                Some(info): {
+                    if info.Links >= u64.From(limit) return tooManyLinks()
+                }
+                None: {}
+            }
+        }
+        hardLink(source, target)
+    }
+
+    fn linkShared(self, run backupRun, digest String, dest String) bool {
+        const anchor = cells.OrEmpty(run.anchors.Get(digest))
+        if anchor != "" && self.makeLink(anchor, dest) == 0 return true
+        const object = self.objectPath(digest)
+        anchor != object && values.FileExists(object) && self.makeLink(object, dest) == 0
+    }
+
+    fn adoptAnchor(self, run backupRun, digest String, dest String) void {
+        run.anchors.Set(strings.Copy(digest), strings.Copy(dest))
+        const object = self.objectPath(digest)
+        discard makeFolder(values.DirectoryName(object), 448)
+        const next = object + ".next"
+        removeFile(next)
+        if self.makeLink(dest, next) == 0 && moveFile(next, object) != 0 { removeFile(next) }
+    }
+
+    fn deduplicate(self, run backupRun, dest String, digest String) void {
+        if cells.Length(digest) < 3 return
+        const tmp = dest + ".dedup"
+        if self.linkShared(run, digest, tmp) {
+            if moveFile(tmp, dest) != 0 { removeFile(tmp) }
+            return
+        }
+        const object = self.objectPath(digest)
+        if values.FileExists(object) {
+            self.adoptAnchor(run, digest, dest)
+            return
+        }
+        discard makeFolder(values.DirectoryName(object), 448)
+        discard self.makeLink(dest, object)
+    }
+
+    fn updateLatest(self, id String) void {
+        const link = joined(self.root(), "latest")
+        const tmp = link + ".part"
+        removeFile(tmp)
+        if makeSymlink(joined("snapshots", id), tmp) == 0 { discard moveFile(tmp, link) }
+    }
+
+    /// Removes the oldest backups until the new one fits, except the one to keep.
+    fn ensureSpace(self, needed u64, keep String, progress ProgressFunc) Result<void, values.Fault> {
+        if needed == 0 return .Ok
+        while true {
+            const space = self.filesystemStats().Free()
+            if space >= needed + spaceMargin() return .Ok
+            const all = self.ListSnapshots() else fault { return .Err(fault) }
+            var oldest = ""
+            for info in all.Items() {
+                if info.IdValue() == keep continue
+                oldest = info.IdValue()
+                break
+            }
+            if oldest == "" {
+                const template = "There is not enough space for this backup: %s needed, %s free"
+                return .Err(NoSpace(fill2(template, FormatBytes(needed), FormatBytes(space))))
+            }
+            progress.Call(0.0, "pruning", oldest)
+            self.removeSnapshot(oldest)
+            self.collectObjects()
+        }
+        .Ok
+    }
+
+    fn clearPartial(self) void {
+        const dir = self.partialDir()
+        for name in folderNames(dir).Items() { removeTree(joined(dir, name)) }
+    }
+
+    fn removeSnapshot(self, snapshot String) void {
+        const path = self.snapshotPath(snapshot)
+        const doomed = joined(self.partialDir(), "deleting-" + snapshot)
+        removeTree(doomed if moveFile(path, doomed) == 0 else path)
+        discard self.manifests().Unset(snapshot)
+        discard self.indexes().Unset(snapshot)
+        discard self.touched().Unset(snapshot)
+        discard self.indexOrder().Remove(snapshot)
+    }
+
+    fn referencedDigests(self) ReferenceSet {
+        const refs = NewReferenceSet(self.partialDir(), self.ReferenceChunk())
+        self.gatherReferences(refs) else {
+            refs.Close()
+            return NoReferenceSet()
+        }
+        refs
+    }
+
+    fn gatherReferences(self, refs ReferenceSet) Result<void, values.Fault> {
+        var code i32 = 0
+        const names = sortedNames(self.snapshotsDir(), &code)
+        if code != 0 return .Err(Unavailable(fill("Can't read the backups at %s", self.root())))
+        for name in names.Items() {
+            if startsWith(name, ".") continue
+            const file = joined3(self.snapshotsDir(), name, "index")
+            if !values.FileExists(file) continue
+            refs.AddIndex(file) else fault { return .Err(fault) }
+        }
+        refs.Finish()
+    }
+
+    fn collectObjects(self) void {
+        if !self.objectsMode() {
+            self.sweepObjects(NoReferenceSet())
+            return
+        }
+        const refs = self.referencedDigests()
+        if refs.IsNull() return
+        self.sweepObjects(refs)
+        refs.Close()
+    }
+
+    fn sweepObjects(self, refs ReferenceSet) void {
+        const breath = newBreather()
+        for b in folderNames(self.objectsDir()).Items() {
+            if startsWith(b, ".") continue
+            const bucket = joined(self.objectsDir(), b)
+            for name in folderNames(bucket).Items() {
+                breath.Breathe()
+                const file = joined(bucket, name)
+                if !refs.IsNull() {
+                    if !refs.ContainsNext(name) { removeFile(file) }
+                    continue
+                }
+                const info = quietInfo(file) else { continue }
+                if info.Links <= 1 { removeFile(file) }
+            }
+        }
+    }
+
+    fn DeleteSnapshot(self, snapshot String) Result<void, values.Fault> {
+        if !values.IsDirectory(self.snapshotPath(snapshot)) return .Err(noSuchBackup(snapshot))
+        self.acquire() else fault { return .Err(fault) }
+        const done = self.dropSnapshot(snapshot)
+        self.release()
+        done
+    }
+
+    fn dropSnapshot(self, snapshot String) Result<void, values.Fault> {
+        self.removeSnapshot(snapshot)
+        self.collectObjects()
+        const all = self.ListSnapshots() else fault { return .Err(fault) }
+        if all.Size() > 0 {
+            self.updateLatest(all.At(all.Size() - 1).IdValue())
+        } else {
+            removeFile(joined(self.root(), "latest"))
+        }
+        self.measureUsage()
+        .Ok
+    }
+
+    fn Prune(self, keepLast i32) Result<void, values.Fault> {
+        if keepLast <= 0 return .Ok
+        const gone = self.ApplyRetention(RetentionMode.KeepLast, keepLast, platform.DateTimeNowUtc().ToUnix(), platform.TimeZoneUtc()) else fault {
+            return .Err(fault)
+        }
+        discard gone
+        .Ok
+    }
+
+    /// Removes the backups that a rule does not keep and names them.
+    fn ApplyRetention(self, mode RetentionMode, keepLast i32, now i64, zone platform.TimeZone) Result<cells.List<String>, values.Fault> {
+        self.acquire() else fault { return .Err(fault) }
+        const done = self.dropDoomed(mode, keepLast, now, zone)
+        self.release()
+        done
+    }
+
+    fn dropDoomed(self, mode RetentionMode, keepLast i32, now i64, zone platform.TimeZone) Result<cells.List<String>, values.Fault> {
+        const existing = self.ListSnapshots() else fault { return .Err(fault) }
+        const doomed = RetentionDoomed(existing, mode, keepLast, now, zone)
+        for d in doomed.Items() { self.removeSnapshot(d) }
+        if doomed.Size() > 0 {
+            self.collectObjects()
+            const all = self.ListSnapshots() else fault { return .Err(fault) }
+            if all.Size() > 0 { self.updateLatest(all.At(all.Size() - 1).IdValue()) }
+        }
+        self.measureUsage()
+        .Ok(doomed)
+    }
+
+    /// Names the backup before another one, or nothing for the first.
+    fn previousOf(self, snapshot String) Result<String, values.Fault> {
+        const all = self.ListSnapshots() else fault { return .Err(fault) }
+        previousAmong(all, snapshot)
+    }
+
+    fn ListDirectory(self, snapshot String, path String) Result<cells.List<Entry>, values.Fault> {
+        const current = self.IndexFor(snapshot) else fault { return .Err(fault) }
+        if !current.HasDir(path) return .Err(NotFound(fill("The folder %s is not in this backup", path)))
+        const previous = self.previousOf(snapshot) else fault { return .Err(fault) }
+        var before = NoSnapshotIndex()
+        if previous != "" {
+            const index = self.IndexFor(previous) else fault { return .Err(fault) }
+            before = index.Clone()
+        }
+        const touched = self.touched()
+        if !touched.Has(snapshot) { touched.Set(strings.Copy(snapshot), changedDirs(current, before)) }
+        .Ok(compareFolder(current, before, touched.At(snapshot), snapshot, previous, path))
+    }
+
+    fn Lookup(self, snapshot String, path String) Result<Entry, values.Fault> {
+        const index = self.IndexFor(snapshot) else fault { return .Err(fault) }
+        const e = index.Lookup(path)
+        if e.IsNull() return .Ok(e)
+        const copy = e.Copy()
+        copy.SetOrigin(snapshot)
+        .Ok(copy)
+    }
+
+    fn Materialize(self, snapshot String, path String, cancellable streams.Cancellable) Result<String, values.Fault> {
+        const found = self.Lookup(snapshot, path) else fault { return .Err(fault) }
+        if found.IsNull() return .Err(notInBackup(path))
+        if !self.objectsMode() return .Ok(self.treePath(snapshot, path))
+        const target = joined(materializedFolder(self.root(), snapshot), path)
+        if present(target) return .Ok(target)
+        discard makeFolders(values.DirectoryName(target), 448)
+        self.Restore(snapshot, path, target, false, cancellable) else fault { return .Err(fault) }
+        .Ok(target)
+    }
+
+    fn Restore(self, snapshot String, path String, target String, merge bool, cancellable streams.Cancellable) Result<void, values.Fault> {
+        const index = self.IndexFor(snapshot) else fault { return .Err(fault) }
+        const attrs = XattrSetLoad(joined(self.snapshotPath(snapshot), "xattrs"))
+        const held = self.Clone()
+        const name = strings.Copy(snapshot)
+        restoreTree(
+            index,
+            attrs,
+            path,
+            target,
+            merge,
+            cancellable,
+            fn(e Entry, tmp String) Result<void, values.Fault> capture($held, $name) {
+                copyOut(held.contentPath(name, e), e, tmp)
+            }
+        )
+    }
+
+    fn Verify(self, snapshot String, cancellable streams.Cancellable, progress ProgressFunc) Result<VerifyResult, values.Fault> {
+        const index = self.IndexFor(snapshot) else fault { return .Err(fault) }
+        const damaged = cells.Texts()
+        const missing = cells.Texts()
+        const meter = newShareMeter(totalOf(index), "verifying", progress)
+        const breath = newBreather()
+        const objects = self.objectsMode()
+        var checked u64 = 0
+        for at in range(0, index.Size(), 1) {
+            breath.Breathe()
+            if cancellable.IsCancelled() return .Err(Cancelled(tr("Cancelled")))
+            const e = index.At(at)
+            const plain = e.Kind() == EntryKind.File
+            if objects && !plain continue
+            const file = self.contentPath(snapshot, e)
+            const info = quietInfo(file) else {
+                missing.Add(e.Path())
+                continue
+            }
+            if !plain continue
+            checked = checked + 1
+            if info.Size != e.Size() {
+                damaged.Add(e.Path())
+                self.dropObject(e.Digest())
+                continue
+            }
+            const pump = openPump(file, true, "", false, pumpPlain(), 0) else {
+                damaged.Add(e.Path())
+                continue
+            }
+            discard runPump(pump, never(), meter.step(e.Path()))
+            const digest = pump.Close()
+            if e.Digest() != "" && digest != e.Digest() {
+                damaged.Add(e.Path())
+                self.dropObject(e.Digest())
+            }
+        }
+        const result = NewVerifyResult()
+        result.SetChecked(checked)
+        result.SetDamaged(damaged)
+        result.SetMissing(missing)
+        markDamaged(joined(self.snapshotPath(snapshot), "damaged"), result)
+        .Ok(result)
+    }
+
+    fn dropObject(self, digest String) void {
+        if cells.Length(digest) > 2 { removeFile(self.objectPath(digest)) }
+    }
+
+    fn filesystemStats(self) RepoStats {
+        const s = NewRepoStats()
+        var available u64 = 0
+        var capacity u64 = 0
+        if diskSpace(self.root(), &available, &capacity) {
+            s.SetFree(available)
+            s.SetCapacity(capacity)
+        }
+        s.SetLinks(self.SupportsDedup())
+        s.SetStore(self.StoreMode())
+        s
+    }
+
+    fn measureUsage(self) void {
+        const total = weighFolder(self.snapshotsDir()) + weighFolder(self.objectsDir())
+        discard writeText(joined(self.root(), "usage"), format.U64(values.UlongOfF64(total + 0.5)))
+    }
+
+    fn Stats(self) Result<RepoStats, values.Fault> {
+        const s = self.filesystemStats()
+        const file = joined(self.root(), "usage")
+        if !values.FileExists(file) { self.measureUsage() }
+        const data = values.ReadFile(file) else { return .Ok(s) }
+        s.SetUsed(values.ParseUlong(cells.Strip(data.Text())))
+        .Ok(s)
+    }
+}
+
+fn LocalBackendFormat() i32 { 1 }
+
+/// Files from this size on go on from where a stopped backup left them.
+fn LocalBackendResumeThreshold() i64 { 67108864 }
+
+fn resumeMaxAge() i64 { 604800000000 }
+
+fn spaceMargin() u64 { 67108864 }
+
+fn NoLocalBackend() LocalBackend { LocalBackend { cell = cells.NullCell<localBackendData>() } }
+
+fn NewLocalBackend() LocalBackend {
+    LocalBackend {
+        cell = cells.NewCell<localBackendData>(
+            localBackendData {
+                root = ""
+                snapshotsDir = ""
+                partialDir = ""
+                objectsDir = ""
+                links = true
+                store = "tree"
+                requestedStore = "auto"
+                lockFd = -1
+                indexes = newIndexes()
+                indexOrder = cells.Texts()
+                manifests = cells.TextMap<SnapshotInfo>(fn(value SnapshotInfo) SnapshotInfo { value.Clone() })
+                touched = newTouched()
+                lastAnchorCopies = 0
+                linkLimit = 0
+                referenceChunk = 32768
+            }
+        )
+    }
+}
+
+fn LocalBackendRemoveTree(path String) void { removeTree(path) }
+
+/// Copies a file into a backup with its times and without its write permission, and gives the digest.
+fn copyIn(item workItem, dest String, cancellable streams.Cancellable, step SealStep) copyOutcome {
+    const resumable = endsWith(dest, ".part")
+    const pump = openPump(item.source, false, "", true, pumpPlain(), 0) else trouble { return copyFailed(trouble.Code) }
+    var have i64 = -1
+    if resumable && values.FileExists(dest) {
+        have = nativePumpResume(pump.handle, dest, item.size)
+        if have >= 0 { step.Call(values.UlongOfI64(have)) }
+    }
+    if have < 0 {
+        const code = nativePumpCreate(pump.handle, dest)
+        if code != 0 {
+            discard pump.Close()
+            return copyFailed(code)
+        }
+    }
+    const ended = runPump(pump, cancellable, step)
+    if ended.IsNone() {
+        discard nativePumpMode(pump.handle, (item.mode | 256) & 3949)
+        discard nativePumpMtime(pump.handle, item.mtimeNs)
+    }
+    const digest = pump.Close()
+    match ended {
+        None: copyOutcome { Code = 0 Digest = digest }
+        Some(trouble): {
+            if !resumable { removeFile(dest) }
+            copyFailed(copyCancelled() if trouble.Stage == pumpCancelled() else trouble.Code)
+        }
+    }
+}

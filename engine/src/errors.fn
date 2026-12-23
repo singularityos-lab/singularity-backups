@@ -1,0 +1,44 @@
+package backups.engine
+
+import sinty.cells
+import sinty.i18n
+import sinty.values
+
+/// The errors of the engine, as the codes of their faults.
+fn BackupErrorName(kind String) String { "Singularity.Backups.BackupError." + kind }
+
+fn backupError(kind String, message String) values.Fault { values.NewFault(BackupErrorName(kind), message) }
+
+fn Unavailable(message String) values.Fault { backupError("UNAVAILABLE", message) }
+
+fn NotFound(message String) values.Fault { backupError("NOT_FOUND", message) }
+
+fn NoSpace(message String) values.Fault { backupError("NO_SPACE", message) }
+
+fn Busy(message String) values.Fault { backupError("BUSY", message) }
+
+fn Corrupt(message String) values.Fault { backupError("CORRUPT", message) }
+
+fn Failed(message String) values.Fault { backupError("FAILED", message) }
+
+fn Cancelled(message String) values.Fault { backupError("CANCELLED", message) }
+
+fn Unsupported(message String) values.Fault { backupError("UNSUPPORTED", message) }
+
+fn Passphrase(message String) values.Fault { backupError("PASSPHRASE", message) }
+
+fn IsBackupError(fault values.Fault, kind String) bool { fault.Matches(BackupErrorName(kind)) }
+
+fn tr(message String) String { i18n.TrIn("singularity-backups", message) }
+
+fn fill(message String, value String) String { i18n.Fill1(tr(message), value) }
+
+fn fill2(message String, first String, second String) String { i18n.Fill2(tr(message), first, second) }
+
+/// Tells whether the first of two answers is an error, for loops that go on after one.
+fn faultIn<T>(result Result<T, values.Fault>) Option<values.Fault> {
+    match result {
+        Ok(_): .None
+        Err(fault): .Some(fault.Clone())
+    }
+}

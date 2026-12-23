@@ -1,0 +1,616 @@
+package backups.engine
+
+import sinty.cells
+import sinty.i18n
+import sinty.jsondoc
+import sinty.platform
+import sinty.streams
+import sinty.values
+import sit.gio as gio
+import std.format
+import std.text as strings
+
+enum PluginKind {
+    Source
+    Destination
+}
+
+methods PluginKind {
+    fn Group(self) String { "Backup Source" if self == PluginKind.Source else "Backup Destination" }
+
+    fn Folder(self) String { "sources" if self == PluginKind.Source else "destinations" }
+
+    fn Extension(self) String { ".backup-source" if self == PluginKind.Source else ".backup-destination" }
+}
+
+struct pluginManifestData {
+    id String
+    name String
+    description String
+    iconName String
+    exec String
+    tryExec String
+    userInstalled bool
+}
+
+/// The description file of a plugin.
+struct PluginManifest implements cells.Handle<PluginManifest> {
+    kind PluginKind
+    file String
+    cell cells.Cell<pluginManifestData>
+
+    fn Clone(self) PluginManifest { PluginManifest { kind = self.kind file = strings.Copy(self.file) cell = self.cell.Clone() } }
+
+    fn Same(self, other PluginManifest) bool { self.cell.Same(other.cell) }
+
+    fn IsNull(self) bool { self.cell.IsNull() }
+
+    fn Kind(self) PluginKind { self.kind }
+
+    fn File(self) String { strings.Copy(self.file) }
+
+    fn text(self, pick fn(pluginManifestData) String) String { cells.Read<pluginManifestData, String>(self.cell, pick) }
+
+    fn IdValue(self) String { self.text(fn(data pluginManifestData) String { strings.Copy(data.id) }) }
+
+    fn Name(self) String { self.text(fn(data pluginManifestData) String { strings.Copy(data.name) }) }
+
+    fn Description(self) String { self.text(fn(data pluginManifestData) String { strings.Copy(data.description) }) }
+
+    fn IconName(self) String { self.text(fn(data pluginManifestData) String { strings.Copy(data.iconName) }) }
+
+    fn Exec(self) String { self.text(fn(data pluginManifestData) String { strings.Copy(data.exec) }) }
+
+    fn TryExec(self) String { self.text(fn(data pluginManifestData) String { strings.Copy(data.tryExec) }) }
+
+    fn UserInstalled(self) bool { cells.Read(self.cell, fn(data pluginManifestData) bool { data.userInstalled }) }
+
+    fn SetUserInstalled(self, value bool) void { self.cell.Edit(fn(&data pluginManifestData) void capture(value) { data.userInstalled = value }) }
+
+    /// Tells whether the program is there and only the user or the system can change it.
+    fn Runnable(self) bool {
+        if self.TryExec() != "" && gio.FindProgramInPath(self.TryExec()) == "" return false
+        const info = targetInfo(self.Exec()) else { return false }
+        if info.Kind != pathKind.File || info.Mode & 2 != 0 return false
+        if info.Owner != 0 && info.Owner != currentUser() return false
+        info.Mode & 73 != 0
+    }
+}
+
+fn PluginManifestProtocol() i32 { 1 }
+
+fn NoPluginManifest() PluginManifest { PluginManifest { kind = PluginKind.Source file = "" cell = cells.NullCell<pluginManifestData>() } }
+
+fn textOf(kf platform.KeyFile, group String, key String) Result<String, values.Fault> {
+    if !kf.HasKey(group, key) return .Ok("")
+    const value = kf.GetString(group, key) else fault { return .Err(fault) }
+    .Ok(cells.Strip(value))
+}
+
+/// Finds the program of a plugin next to its file or among the programs of the system.
+fn locateProgram(file String, written String) String {
+    const exec = from(written, 2) if startsWith(written, "./") else strings.Copy(written)
+    if isAbsolute(exec) return exec
+    const near = joined(values.DirectoryName(file), exec)
+    if contains(exec, "/") || values.IsRegularFile(near) return near
+    const found = gio.FindProgramInPath(exec)
+    if found != "" return found
+    exec
+}
+
+fn PluginManifestLoad(file String, kind PluginKind) Result<PluginManifest, values.Fault> {
+    const kf = platform.NewKeyFile()
+    const loaded = kf.LoadFromFile(file, 0) else fault { return .Err(fault) }
+    discard loaded
+    const group = kind.Group()
+    const base = values.BaseName(file)
+    const written = textOf(kf, group, "Id") else fault { return .Err(fault) }
+    const id = written if kf.HasKey(group, "Id") else cells.Substring(base, 0, cells.Length(base) - cells.Length(kind.Extension()))
+    const name = kf.GetLocaleString(group, "Name") else fault { return .Err(fault) }
+    var description = ""
+    if kf.HasKey(group, "Description") {
+        const found = kf.GetLocaleString(group, "Description") else fault { return .Err(fault) }
+        description = strings.Copy(found)
+    }
+    const icon = textOf(kf, group, "Icon") else fault { return .Err(fault) }
+    const tryExec = textOf(kf, group, "TryExec") else fault { return .Err(fault) }
+    var protocol = 1
+    if kf.HasKey(group, "Protocol") {
+        const found = kf.GetInteger(group, "Protocol") else fault { return .Err(fault) }
+        protocol = found
+    }
+    if protocol != PluginManifestProtocol() {
+        return .Err(Unsupported(file + ": protocol " + format.I32(protocol) + " is not supported"))
+    }
+    const program = kf.GetString(group, "Exec") else fault { return .Err(fault) }
+    const exec = locateProgram(file, cells.Strip(program))
+    if id == "" || name == "" || exec == "" return .Err(Failed(file + ": Id, Name and Exec are required"))
+    if !platform.RegexMatchSimple("^[a-z0-9][a-z0-9_.-]*$", id, 0) return .Err(Failed(file + ": invalid Id " + id))
+    .Ok(
+        PluginManifest {
+            kind = kind
+            file = strings.Copy(file)
+            cell = cells.NewCell<pluginManifestData>(
+                pluginManifestData {
+                    id = id
+                    name = name
+                    description = description
+                    iconName = icon
+                    exec = exec
+                    tryExec = tryExec
+                    userInstalled = false
+                }
+            )
+        }
+    )
+}
+
+/// The variables that a plugin gets on top of the ones of this program.
+fn PluginRunnerBaseEnvironment() cells.Map<String, String> {
+    const env = cells.TextTable()
+    env.Set("SINGULARITY_BACKUPS_PROTOCOL", format.I32(PluginManifestProtocol()))
+    env
+}
+
+/// Runs a plugin and gives what it wrote; it is stopped when it takes too long.
+fn PluginRunnerRun(
+    argv cells.List<String>,
+    seconds u32,
+    env cells.Map<String, String>,
+    cancellable streams.Cancellable
+) Result<String, values.Fault> {
+    const name = values.BaseName(argv.At(0))
+    const limit = newDeadline(seconds, cancellable)
+    const ended = runProgram(argv, true, true, env, limit.stop)
+    limit.End()
+    const end = ended else fault {
+        if !isCancelledFault(fault) return .Err(fault)
+        if cancellable.IsCancelled() return .Err(Cancelled(tr("Cancelled")))
+        return .Err(Failed(fill("%s did not answer in time", name)))
+    }
+    if end.Status == 0 return .Ok(end.Output)
+    const reason = cells.Strip(end.Errors)
+    const last = from(reason, cells.LastIndexOf(reason, "\n") + 1)
+    .Err(Failed(last if last != "" else fill("%s failed", name)))
+}
+
+fn PluginRunnerParse(output String) jsondoc.Node {
+    const text = cells.Strip(output)
+    if text == "" return jsondoc.NoNode()
+    const node = jsondoc.FromText(text) else { return jsondoc.NoNode() }
+    node
+}
+
+/// Lists the folders with plugins, the one of the user first.
+fn PluginRegistrySearchDirs(kind PluginKind) cells.List<String> {
+    const inner = joined3("singularity", "backups", kind.Folder())
+    const wanted = cells.OrEmpty(values.EnvironmentText("XDG_DATA_HOME"))
+    const user = wanted if isAbsolute(wanted) else values.UserDataDirectory()
+    const dirs = cells.TextsOf([joined(user, inner)])
+    for d in values.SystemDataDirectories().Items() { dirs.Add(joined(d, inner)) }
+    dirs
+}
+
+fn PluginRegistryDiscover(kind PluginKind) cells.List<PluginManifest> {
+    const seen = cells.TextSet()
+    const list = cells.Handles<PluginManifest>()
+    const dirs = PluginRegistrySearchDirs(kind)
+    const userDir = dirs.At(0)
+    for dir in dirs.Items() {
+        for name in folderNames(dir).Items() {
+            if !endsWith(name, kind.Extension()) continue
+            match PluginManifestLoad(joined(dir, name), kind) {
+                Ok(m): {
+                    if !seen.Add(m.IdValue()) continue
+                    m.SetUserInstalled(dir == userDir)
+                    list.Add(m.Clone())
+                }
+                Err(fault): values.PrintError("Backups: skipped plugin: " + fault.Message + "\n")
+            }
+        }
+    }
+    list
+}
+
+fn PluginRegistryFind(kind PluginKind, id String) PluginManifest {
+    for m in PluginRegistryDiscover(kind).Items() {
+        if m.IdValue() == id return m
+    }
+    NoPluginManifest()
+}
+
+/// Reads the texts of a list member, leaving out anything else.
+fn textMembers(o jsondoc.Object, member String) cells.List<String> {
+    const result = cells.Texts()
+    if !o.HasMember(member) || o.GetMember(member).GetNodeType() != jsondoc.NodeType.Array return result
+    for n in o.GetArrayMember(member).GetElements().Items() {
+        if n.GetValueKind() == jsondoc.ValueKind.Text { result.Add(n.Text()) }
+    }
+    result
+}
+
+struct pluginRoot implements cells.Handle<pluginRoot> {
+    name cells.Cell<String>
+    path String
+    exclude cells.List<String>
+
+    fn Clone(self) pluginRoot { pluginRoot { name = self.name.Clone() path = strings.Copy(self.path) exclude = self.exclude.Clone() } }
+
+    fn Same(self, other pluginRoot) bool { self.name.Same(other.name) }
+
+    fn Name(self) String { cells.Read<String, String>(self.name, fn(value String) String { strings.Copy(value) }) }
+}
+
+struct checkResult implements cells.Handle<checkResult> {
+    cell cells.Cell<checkData>
+
+    fn Clone(self) checkResult { checkResult { cell = self.cell.Clone() } }
+
+    fn Same(self, other checkResult) bool { self.cell.Same(other.cell) }
+
+    fn available(self) bool { cells.Read(self.cell, fn(data checkData) bool { data.available }) }
+
+    fn reason(self) String { cells.Read(self.cell, fn(data checkData) String { strings.Copy(data.reason) }) }
+
+    fn moment(self) i64 { cells.Read(self.cell, fn(data checkData) i64 { data.moment }) }
+}
+
+struct checkData {
+    available bool
+    reason String
+    moment i64
+}
+
+@threadlocal
+var pluginChecks cells.Map<String, checkResult> = cells.NullMap<String, checkResult>()
+
+fn knownChecks() cells.Map<String, checkResult> {
+    const held = pluginChecks.With(fn(value cells.Map<String, checkResult>) cells.Map<String, checkResult> { value.Clone() })
+    if !held.IsNull() return held
+    const fresh = cells.TextMap<checkResult>(fn(value checkResult) checkResult { value.Clone() })
+    pluginChecks.Edit(fn(&value cells.Map<String, checkResult>) void capture(fresh) { value = fresh.Clone() })
+    fresh
+}
+
+fn PluginProviderForgetChecks() void { knownChecks().Clear() }
+
+fn PluginProviderRootsFile() String { ".backup-roots.json" }
+
+struct pluginProviderData {
+    reason String
+    homeExclusions cells.List<String>
+    warnings cells.List<String>
+}
+
+/// What a plugin adds to a backup.
+struct PluginProvider implements cells.Handle<PluginProvider> {
+    cell cells.Cell<pluginProviderData>
+    manifest PluginManifest
+    roots cells.List<pluginRoot>
+
+    fn Clone(self) PluginProvider { PluginProvider { cell = self.cell.Clone() manifest = self.manifest.Clone() roots = self.roots.Clone() } }
+
+    fn Same(self, other PluginProvider) bool { self.cell.Same(other.cell) }
+
+    fn IsNull(self) bool { self.cell.IsNull() }
+
+    fn Id(self) u64 { self.cell.Id() }
+
+    fn AsProvider(self) Provider { Provider { kind = .Plugin(self.Clone()) } }
+
+    fn Manifest(self) PluginManifest { self.manifest.Clone() }
+
+    fn IdValue(self) String { self.manifest.IdValue() }
+
+    fn Title(self) String { self.manifest.Name() }
+
+    fn Description(self) String { self.manifest.Description() }
+
+    fn IconName(self) String {
+        const name = self.manifest.IconName()
+        if name != "" return name
+        "application-x-addon"
+    }
+
+    fn UnavailableReason(self) String { cells.Read(self.cell, fn(data pluginProviderData) String { strings.Copy(data.reason) }) }
+
+    fn setReason(self, value String) void { self.cell.Edit(fn(&data pluginProviderData) void capture(value) { data.reason = strings.Copy(value) }) }
+
+    fn HomeExclusions(self) cells.List<String> {
+        cells.Read(self.cell, fn(data pluginProviderData) cells.List<String> { data.homeExclusions.Copy() })
+    }
+
+    fn Warnings(self) cells.List<String> { cells.Read(self.cell, fn(data pluginProviderData) cells.List<String> { data.warnings.Copy() }) }
+
+    fn environment(self, plan BackupPlan) cells.Map<String, String> {
+        const env = PluginRunnerBaseEnvironment()
+        if plan.SourceHome() != "" { env.Set("SINGULARITY_BACKUPS_HOME", plan.SourceHome()) }
+        env
+    }
+
+    fn Available(self, plan BackupPlan) bool {
+        if !self.manifest.Runnable() {
+            self.setReason(tr("The plugin cannot run on this system"))
+            return false
+        }
+        const checks = knownChecks()
+        const exec = self.manifest.Exec()
+        if checks.Has(exec) {
+            const cached = checks.At(exec)
+            if values.MonotonicMicros() - cached.moment() < 60000000 {
+                self.setReason(cached.reason())
+                return cached.available()
+            }
+        }
+        const result = self.check(plan)
+        checks.Set(exec, result.Clone())
+        self.setReason(result.reason())
+        result.available()
+    }
+
+    fn check(self, plan BackupPlan) checkResult {
+        const moment = values.MonotonicMicros()
+        var available = false
+        var reason = ""
+        match PluginRunnerRun(cells.TextsOf([self.manifest.Exec(), "check"]), 20, self.environment(plan), never()) {
+            Ok(output): {
+                const o = PluginRunnerParse(output).GetObject()
+                available = o.IsNull() || o.GetBooleanMemberWithDefault("available", false)
+                if !o.IsNull() { reason = o.GetStringMemberWithDefault("reason", "") }
+            }
+            Err(fault): { reason = strings.Copy(fault.Message) }
+        }
+        checkResult { cell = cells.NewCell<checkData>(checkData { available = available reason = reason moment = moment }) }
+    }
+
+    fn setFindings(self, exclusions cells.List<String>, notes cells.List<String>) void {
+        self.cell.Edit(
+            fn(&data pluginProviderData) void capture(exclusions, notes) {
+                data.homeExclusions = exclusions.Copy()
+                data.warnings = notes.Copy()
+            }
+        )
+    }
+
+    fn Prepare(self, plan BackupPlan, staging String) Result<SourceRoot, values.Fault> {
+        self.roots.Clear()
+        self.setFindings(cells.Texts(), cells.Texts())
+        const id = self.IdValue()
+        const dir = joined(staging, id)
+        discard makeFolders(dir, 448)
+        const argv = cells.TextsOf([self.manifest.Exec(), "backup", strings.Copy(dir)])
+        const output = PluginRunnerRun(argv, 1800, self.environment(plan), never()) else fault { return .Err(fault) }
+        const o = PluginRunnerParse(output).GetObject()
+        const b = jsondoc.NewBuilder()
+        b.BeginObject()
+        b.SetMemberName("roots")
+        b.BeginArray()
+        if !o.IsNull() {
+            const notes = textMembers(o, "warnings")
+            if o.HasMember("roots") {
+                for n in o.GetArrayMember("roots").GetElements().Items() { self.takeRoot(n.GetObject(), dir, homeHead(plan), notes, b) }
+            }
+            self.setFindings(textMembers(o, "home-exclusions"), notes)
+        }
+        b.EndArray()
+        b.EndObject()
+        const text = jsondoc.ToString(b.GetRoot(), true)
+        const written = values.WriteFile(joined(dir, PluginProviderRootsFile()), values.OctetsOfText(text)) else fault { return .Err(fault) }
+        discard written
+        .Ok(NewSourceRoot(dir, id, NoExclusions()))
+    }
+
+    fn takeRoot(self, r jsondoc.Object, dir String, home String, notes cells.List<String>, b jsondoc.Builder) void {
+        if r.IsNull() return
+        const name = r.GetStringMemberWithDefault("name", "")
+        const path = r.GetStringMemberWithDefault("path", "")
+        const named = platform.RegexMatchSimple("^[A-Za-z0-9_.-]+$", name, 0) && !startsWith(name, ".")
+        if !named || !isAbsolute(path) || values.FileExists(joined(dir, name)) {
+            notes.Add(fill("Skipped a folder the plugin named incorrectly: %s", name))
+            return
+        }
+        if !values.IsDirectory(path) return
+        b.BeginObject()
+        b.SetMemberName("name")
+        b.AddStringValue(name)
+        b.SetMemberName("path")
+        b.AddStringValue(path)
+        b.SetMemberName("home-path")
+        b.AddStringValue(from(path, cells.Length(home)) if startsWith(path, home) else "")
+        b.EndObject()
+        self.roots.Add(pluginRoot { name = cells.NewCell<String>(name) path = path exclude = textMembers(r, "exclude") })
+    }
+
+    fn DataRoots(self) cells.List<SourceRoot> {
+        const list = cells.Handles<SourceRoot>()
+        for r in self.roots.Items() {
+            const exclusions = NewExclusions(r.exclude) if r.exclude.Size() > 0 else NoExclusions()
+            list.Add(NewSourceRoot(r.path, self.IdValue() + "/" + r.Name(), exclusions))
+        }
+        list
+    }
+
+    fn RestoreAll(self, backend Backend, snapshot String, plan BackupPlan, cancellable streams.Cancellable) Result<void, values.Fault> {
+        const id = self.IdValue()
+        const entry = backend.Lookup(snapshot, id) else fault { return .Err(fault) }
+        if entry.IsNull() return .Ok
+        const targets = self.savedRoots(backend, snapshot, plan, cancellable) else fault { return .Err(fault) }
+        const base = joined3(values.UserCacheDirectory(), "singularity-backups", "plugin-restore")
+        const work = joined(base, id + "-" + values.NewUuid())
+        discard makeFolders(work, 448)
+        const done = self.restoreInto(work, targets, backend, snapshot, plan, cancellable)
+        removeTree(work)
+        done
+    }
+
+    /// Reads where the folders of the plugin were, by name.
+    fn savedRoots(
+        self,
+        backend Backend,
+        snapshot String,
+        plan BackupPlan,
+        cancellable streams.Cancellable
+    ) Result<cells.Map<String, String>, values.Fault> {
+        const targets = cells.TextTable()
+        const place = self.IdValue() + "/" + PluginProviderRootsFile()
+        const entry = backend.Lookup(snapshot, place) else fault { return .Err(fault) }
+        if entry.IsNull() return .Ok(targets)
+        const file = backend.Materialize(snapshot, place, cancellable) else fault { return .Err(fault) }
+        const node = readJson(file) else fault { return .Err(fault) }
+        const o = node.GetObject()
+        if o.IsNull() || !o.HasMember("roots") return .Ok(targets)
+        for n in o.GetArrayMember("roots").GetElements().Items() {
+            const r = n.GetObject()
+            const name = r.GetStringMemberWithDefault("name", "")
+            const homePath = r.GetStringMemberWithDefault("home-path", "")
+            const path = joined(plan.SourceHome(), homePath) if homePath != "" else r.GetStringMemberWithDefault("path", "")
+            if name != "" && path != "" { targets.Set(name, path) }
+        }
+        .Ok(targets)
+    }
+
+    fn restoreInto(
+        self,
+        work String,
+        targets cells.Map<String, String>,
+        backend Backend,
+        snapshot String,
+        plan BackupPlan,
+        cancellable streams.Cancellable
+    ) Result<void, values.Fault> {
+        const id = self.IdValue()
+        const entries = backend.ListDirectory(snapshot, id) else fault { return .Err(fault) }
+        for e in entries.Items() {
+            if e.Change() == Change.Removed || targets.Has(e.Name()) continue
+            backend.Restore(snapshot, e.Path(), joined(work, e.Name()), false, cancellable) else fault { return .Err(fault) }
+        }
+        const failed = cells.Texts()
+        for name in targets.Keys().Items() {
+            const source = id + "/" + name
+            const found = backend.Lookup(snapshot, source) else fault { return .Err(fault) }
+            if found.IsNull() continue
+            const target = targets.At(name)
+            discard makeFolders(target, 448)
+            backend.Restore(snapshot, source, target, true, cancellable) else fault {
+                if IsBackupError(fault, "CANCELLED") return .Err(fault)
+                failed.Add(target + ": " + fault.Message)
+            }
+        }
+        const argv = cells.TextsOf([self.manifest.Exec(), "restore", strings.Copy(work)])
+        const output = PluginRunnerRun(argv, 3600, self.environment(plan), cancellable) else fault { return .Err(fault) }
+        const o = PluginRunnerParse(output).GetObject()
+        if !o.IsNull() { failed.AddAll(textMembers(o, "failed")) }
+        if failed.Size() == 0 return .Ok
+        .Err(Failed(fill2("%s: couldn't restore some items: %s", self.Title(), cells.Join(", ", failed))))
+    }
+}
+
+fn homeHead(plan BackupPlan) String {
+    const home = plan.SourceHome()
+    if endsWith(home, "/") return home
+    home + "/"
+}
+
+fn NoPluginProvider() PluginProvider {
+    PluginProvider { cell = cells.NullCell<pluginProviderData>() manifest = NoPluginManifest() roots = cells.NullList<pluginRoot>() }
+}
+
+fn NewPluginProvider(manifest PluginManifest) PluginProvider {
+    PluginProvider {
+        cell = cells.NewCell<pluginProviderData>(
+            pluginProviderData { reason = "" homeExclusions = cells.Texts() warnings = cells.Texts() }
+        )
+        manifest = manifest.Clone()
+        roots = cells.Handles<pluginRoot>()
+    }
+}
+
+struct pluginTargetData {
+    plugin String
+    id String
+    name String
+    detail String
+    icon String
+    available bool
+    reason String
+    used u64
+    total u64
+}
+
+/// A place that a destination plugin offers.
+struct PluginTarget implements cells.Handle<PluginTarget> {
+    cell cells.Cell<pluginTargetData>
+
+    fn Clone(self) PluginTarget { PluginTarget { cell = self.cell.Clone() } }
+
+    fn Same(self, other PluginTarget) bool { self.cell.Same(other.cell) }
+
+    fn IsNull(self) bool { self.cell.IsNull() }
+
+    fn text(self, pick fn(pluginTargetData) String) String { cells.Read<pluginTargetData, String>(self.cell, pick) }
+
+    fn Plugin(self) String { self.text(fn(data pluginTargetData) String { strings.Copy(data.plugin) }) }
+
+    fn IdValue(self) String { self.text(fn(data pluginTargetData) String { strings.Copy(data.id) }) }
+
+    fn Name(self) String { self.text(fn(data pluginTargetData) String { strings.Copy(data.name) }) }
+
+    fn Detail(self) String { self.text(fn(data pluginTargetData) String { strings.Copy(data.detail) }) }
+
+    fn Icon(self) String { self.text(fn(data pluginTargetData) String { strings.Copy(data.icon) }) }
+
+    fn Reason(self) String { self.text(fn(data pluginTargetData) String { strings.Copy(data.reason) }) }
+
+    fn Available(self) bool { cells.Read(self.cell, fn(data pluginTargetData) bool { data.available }) }
+
+    fn Used(self) u64 { cells.Read(self.cell, fn(data pluginTargetData) u64 { data.used }) }
+
+    fn Total(self) u64 { cells.Read(self.cell, fn(data pluginTargetData) u64 { data.total }) }
+}
+
+/// A plugin that keeps backups somewhere.
+struct DestinationPlugin {
+    manifest PluginManifest
+
+    fn Manifest(self) PluginManifest { self.manifest.Clone() }
+
+    fn Targets(self) cells.List<PluginTarget> {
+        const list = cells.Handles<PluginTarget>()
+        if !self.manifest.Runnable() return list
+        const argv = cells.TextsOf([self.manifest.Exec(), "targets"])
+        const output = PluginRunnerRun(argv, 20, PluginRunnerBaseEnvironment(), never()) else fault {
+            values.Warn("Backups: " + self.manifest.IdValue() + ": " + fault.Message)
+            return list
+        }
+        const node = PluginRunnerParse(output)
+        if node.IsNull() || node.GetNodeType() != jsondoc.NodeType.Array return list
+        for n in node.GetArray().GetElements().Items() {
+            const o = n.GetObject()
+            if o.IsNull() continue
+            const id = o.GetStringMemberWithDefault("id", "")
+            if id == "" continue
+            list.Add(
+                PluginTarget {
+                    cell = cells.NewCell<pluginTargetData>(
+                        pluginTargetData {
+                            plugin = self.manifest.IdValue()
+                            name = o.GetStringMemberWithDefault("name", id)
+                            id = id
+                            detail = o.GetStringMemberWithDefault("detail", "")
+                            icon = o.GetStringMemberWithDefault("icon", self.manifest.IconName())
+                            available = o.GetBooleanMemberWithDefault("available", true)
+                            reason = o.GetStringMemberWithDefault("reason", "")
+                            used = values.UlongOfI64(o.GetIntMemberWithDefault("used", 0))
+                            total = values.UlongOfI64(o.GetIntMemberWithDefault("total", 0))
+                        }
+                    )
+                }
+            )
+        }
+        list
+    }
+
+    fn OpenStore(self, target String) RemoteStore { NewExecStore(self.manifest.Exec(), target).AsStore() }
+}
+
+fn NewDestinationPlugin(manifest PluginManifest) DestinationPlugin { DestinationPlugin { manifest = manifest.Clone() } }

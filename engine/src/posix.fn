@@ -1,0 +1,264 @@
+package backups.engine
+
+import sinty.cells
+import sinty.fibers
+import sinty.values
+import std.text as strings
+
+extern c fn nativeStat(
+    path String,
+    follow i32,
+    &kind i32,
+    &mode u32,
+    &size u64,
+    &mtime i64,
+    &links u64,
+    &blocks u64,
+    &inode u64,
+    &owner u32
+) i32 as backups_stat
+extern c fn nativeMkdir(path String, mode u32) i32 as backups_mkdir
+extern c fn nativeMkdirs(path String, mode u32) i32 as backups_mkdirs
+extern c fn nativeSymlink(target String, path String) i32 as backups_symlink
+extern c fn nativeLink(from String, to String) i32 as backups_link
+extern c fn nativeRename(from String, to String) i32 as backups_rename
+extern c fn nativeUnlink(path String) i32 as backups_unlink
+extern c fn nativeChmod(path String, mode u32) i32 as backups_chmod
+extern c fn nativeSetMtime(path String, moment i64, follow i32) i32 as backups_set_mtime
+extern c fn nativeReadLink(path String, &target String) i32 as backups_read_link
+extern c fn nativeNames(path String, sorted i32, &names String) i32 as backups_names
+extern c fn nativeRemoveTree(path String) void as backups_remove_tree
+extern c fn nativeWeigh(path String) f64 as backups_weigh
+extern c fn nativeSpace(path String, &available u64, &capacity u64) i32 as backups_space
+extern c fn nativeLock(path String) i32 as backups_lock
+extern c fn nativeUnlock(fd i32) void as backups_unlock
+extern c fn nativeErrorText(code i32, &text String) void as backups_error_text
+extern c fn nativeRawText(data *void, length u64, &text String) void as backups_raw_text
+extern c fn nativeUser() u32 as backups_user
+extern c fn nativeProcess() i32 as backups_process
+
+/// What a path is, as lstat tells it.
+enum pathKind {
+    Other
+    File
+    Folder
+    Link
+}
+
+struct pathInfo {
+    Kind pathKind
+    Mode u32
+    Size u64
+    MtimeNs i64
+    Links u64
+    Blocks u64
+    Inode u64
+    Owner u32
+}
+
+fn alreadyExists() i32 { 17 }
+
+fn tooManyLinks() i32 { 31 }
+
+fn kindOfNumber(value i32) pathKind {
+    if value == 1 return pathKind.File
+    if value == 2 return pathKind.Folder
+    if value == 3 return pathKind.Link
+    pathKind.Other
+}
+
+fn readInfo(path String, follow i32, &code i32) Option<pathInfo> {
+    var kind i32 = 0
+    var mode u32 = 0
+    var size u64 = 0
+    var mtime i64 = 0
+    var links u64 = 0
+    var blocks u64 = 0
+    var inode u64 = 0
+    var owner u32 = 0
+    code = nativeStat(path, follow, &kind, &mode, &size, &mtime, &links, &blocks, &inode, &owner)
+    if code != 0 return .None
+    .Some(
+        pathInfo {
+            Kind = kindOfNumber(kind)
+            Mode = mode
+            Size = size
+            MtimeNs = mtime
+            Links = links
+            Blocks = blocks
+            Inode = inode
+            Owner = owner
+        }
+    )
+}
+
+/// Reads a path without following a link at its end; the code is the errno when there is nothing.
+fn linkInfo(path String, &code i32) Option<pathInfo> { readInfo(path, 0, &code) }
+
+fn targetInfo(path String) Option<pathInfo> {
+    var code i32 = 0
+    readInfo(path, 1, &code)
+}
+
+fn quietInfo(path String) Option<pathInfo> {
+    var code i32 = 0
+    readInfo(path, 0, &code)
+}
+
+/// Tells whether there is something at the path, also a link that leads nowhere.
+fn present(path String) bool { quietInfo(path).IsSome() }
+
+fn isLink(path String) bool {
+    const info = quietInfo(path) else { return false }
+    info.Kind == pathKind.Link
+}
+
+fn makeFolder(path String, mode u32) i32 { nativeMkdir(path, mode) }
+
+fn makeFolders(path String, mode u32) i32 { nativeMkdirs(path, mode) }
+
+fn makeSymlink(target String, path String) i32 { nativeSymlink(target, path) }
+
+fn hardLink(from String, to String) i32 { nativeLink(from, to) }
+
+fn moveFile(from String, to String) i32 { nativeRename(from, to) }
+
+fn removeFile(path String) void { discard nativeUnlink(path) }
+
+fn setMode(path String, mode u32) void { discard nativeChmod(path, mode) }
+
+fn setMtime(path String, moment i64) void { discard nativeSetMtime(path, moment, 1) }
+
+fn setLinkMtime(path String, moment i64) void { discard nativeSetMtime(path, moment, 0) }
+
+fn readLink(path String, &code i32) String {
+    var target = ""
+    code = nativeReadLink(path, &target)
+    target
+}
+
+fn listNames(path String, sorted bool, &code i32) cells.List<String> {
+    var joined = ""
+    code = nativeNames(path, 1 if sorted else 0, &joined)
+    if code != 0 || joined == "" return cells.Texts()
+    cells.Split(cells.Substring(joined, 0, cells.Length(joined) - 1), "/", 0)
+}
+
+/// Lists a folder in the order of the bytes of the names; the code is the errno when it cannot be read.
+fn sortedNames(path String, &code i32) cells.List<String> { listNames(path, true, &code) }
+
+/// Lists a folder as the disk gives it, empty when it cannot be read.
+fn folderNames(path String) cells.List<String> {
+    var code i32 = 0
+    listNames(path, false, &code)
+}
+
+fn errorText(code i32) String {
+    var text = ""
+    nativeErrorText(code, &text)
+    text
+}
+
+fn currentUser() u32 { nativeUser() }
+
+fn processNumber() i32 { nativeProcess() }
+
+/// Runs work that takes long on another thread when the caller can wait for it, else right here.
+fn offload<T transferable>($work transferable fn() T) T {
+    if fibers.CanPause() return fibers.InWorker<T>($work)
+    work()
+}
+
+/// Removes a file or a folder with all it holds.
+fn removeTree(path String) void {
+    if !present(path) return
+    const gone = strings.Copy(path)
+    discard offload<bool>(
+        fn() bool capture($gone) {
+            nativeRemoveTree(gone)
+            true
+        }
+    )
+}
+
+/// Adds up the disk space of a folder.
+fn weighFolder(path String) f64 {
+    const wanted = strings.Copy(path)
+    offload<f64>(fn() f64 capture($wanted) { nativeWeigh(wanted) })
+}
+
+fn diskSpace(path String, &available u64, &capacity u64) bool { nativeSpace(path, &available, &capacity) == 0 }
+
+fn takeLock(path String) i32 { nativeLock(path) }
+
+fn dropLock(fd i32) void { nativeUnlock(fd) }
+
+/// Lets others run now and then during a long loop on small files.
+struct breather implements cells.Handle<breather> {
+    last cells.Cell<i64>
+
+    fn Clone(self) breather { breather { last = self.last.Clone() } }
+
+    fn Same(self, other breather) bool { self.last.Same(other.last) }
+
+    fn Breathe(self) void {
+        const now = values.MonotonicMicros()
+        const since = now - cells.Read<i64, i64>(self.last, fn(last i64) i64 { last })
+        if since < 8000 || !fibers.CanPause() return
+        fibers.Yield()
+        self.last.Edit(fn(&last i64) void { last = values.MonotonicMicros() })
+    }
+}
+
+fn newBreather() breather { breather { last = cells.NewCell<i64>(values.MonotonicMicros()) } }
+
+struct turnState {
+    busy bool
+}
+
+/// Lets one piece of work at a time through, the others wait.
+struct turnstile implements cells.Handle<turnstile> {
+    state cells.Cell<turnState>
+
+    fn Clone(self) turnstile { turnstile { state = self.state.Clone() } }
+
+    fn Same(self, other turnstile) bool { self.state.Same(other.state) }
+
+    fn Enter(self) void {
+        while cells.Read<turnState, bool>(self.state, fn(state turnState) bool { state.busy }) { fibers.Sleep(20) }
+        self.state.Edit(fn(&state turnState) void { state.busy = true })
+    }
+
+    fn Leave(self) void { self.state.Edit(fn(&state turnState) void { state.busy = false }) }
+}
+
+fn newTurnstile() turnstile { turnstile { state = cells.NewCell<turnState>(turnState { busy = false }) } }
+
+fn joined(first String, second String) String { values.JoinPath([strings.Copy(first), strings.Copy(second)]) }
+
+fn joined3(first String, second String, third String) String { values.JoinPath([strings.Copy(first), strings.Copy(second), strings.Copy(third)]) }
+
+fn startsWith(value String, part String) bool { strings.StartsWith(value, part) }
+
+fn endsWith(value String, part String) bool { strings.EndsWith(value, part) }
+
+fn contains(value String, part String) bool { cells.IndexOf(value, part, 0) >= 0 }
+
+fn from(value String, at i32) String { cells.Substring(value, at, -1) }
+
+fn isAbsolute(path String) bool { startsWith(path, "/") }
+
+/// Removes the slashes at the end of a path, but not a slash alone when wanted.
+fn withoutLastSlash(path String) String {
+    var value = strings.Copy(path)
+    while endsWith(value, "/") { value = cells.Substring(value, 0, cells.Length(value) - 1) }
+    value
+}
+
+/// Copies the first bytes as they are, also when they are not UTF-8.
+fn rawText(data values.Octets, length i32) String {
+    var text = ""
+    // SAFETY: the buffer is alive and holds at least length bytes.
+    unsafe { nativeRawText(data.Data(), values.UlongOfI32(length), &text) }
+    text
+}
