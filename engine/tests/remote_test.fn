@@ -49,7 +49,7 @@ fn newRemoteFixture() remoteFixture {
     putFile(home + "/empty.txt", "")
     const big = values.NewOctets(3145745)
     for at in range(0, big.Size(), 1) { big.Set(at, values.ByteOfI64(i64.From(at) * 7919)) }
-    done(values.WriteFile(home + "/Pictures/big.raw", big))
+    putBytes(home + "/Pictures/big.raw", big)
     expect(makeSymlink("Documents/report.txt", home + "/latest-report") == 0)
     remoteFixture { plan = planFor(home) store = NewFolderStore(remote).AsStore() home = home remote = remote cache = makeDir("rcache") }
 }
@@ -150,7 +150,7 @@ test "a damaged remote object is found and sent again" {
             const data = values.ReadFile(victim) else fault { panic(fault.Message) }
             const middle = data.Size() / 2
             data.Set(middle, data.At(middle) ^ 85)
-            done(values.WriteFile(victim, data))
+            putBytes(victim, data)
             const v = b.Verify(s.IdValue(), never(), NoProgressFunc()) else fault { panic(fault.Message) }
             expect(!v.Ok() && v.Damaged().Size() == 1 && v.Damaged().At(0) == "userdata/Pictures/big.raw")
             expect(!values.FileExists(victim))

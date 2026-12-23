@@ -50,6 +50,11 @@ fn putFile(path String, content String) void {
     expect(moveFile(tmp, path) == 0)
 }
 
+fn putBytes(path String, data values.Octets) void {
+    const saved = values.WriteFile(path, data) else fault { panic(fault.Message) }
+    expect(saved)
+}
+
 fn putProgram(path String, content String) void {
     putFile(path, content)
     setMode(path, 493)

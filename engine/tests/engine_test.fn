@@ -797,7 +797,7 @@ test "unused objects are found without keeping the names in memory" {
             for at in range(0, loaded.Size(), 1) { expect(streamed.At(at) == loaded.DigestAt(at)) }
             const data = values.ReadFile(index) else fault { panic(fault.Message) }
             data.Resize(data.Size() - 3)
-            done(values.WriteFile(index, data))
+            putBytes(index, data)
             const kept = countObjects(f.repo)
             nextSecond()
             const s3 = f.backup()
@@ -828,7 +828,7 @@ test "a large file goes on from where a stopped backup left it" {
         fn() void {
             const f = newFixture("objects")
             const big = f.home + "/big.bin"
-            done(values.WriteFile(big, bigData()))
+            putBytes(big, bigData())
             const expected = shaOf(big)
             const stop = streams.NewCancellable()
             const trigger = stop.Clone()
