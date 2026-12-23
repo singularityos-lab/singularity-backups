@@ -35,84 +35,104 @@ enum storeKind {
     Exec(ExecStore)
 }
 
-/// A place that keeps files by name, without folders or locks of its own.
-struct RemoteStore implements cells.Handle<RemoteStore> {
-    kind storeKind
-
-    fn Clone(self) RemoteStore {
-        match self.kind {
+methods storeKind {
+    fn copy(self) RemoteStore {
+        match self {
             Nothing: RemoteStore { kind = .Nothing }
             Folder(held): RemoteStore { kind = .Folder(held.Clone()) }
             Exec(held): RemoteStore { kind = .Exec(held.Clone()) }
         }
     }
 
-    fn Id(self) u64 {
-        match self.kind {
+    fn number(self) u64 {
+        match self {
             Nothing: 0
             Folder(held): held.cell.Id()
             Exec(held): held.cell.Id()
         }
     }
 
-    fn Same(self, other RemoteStore) bool { self.Id() == other.Id() }
-
-    fn IsNull(self) bool { self.Id() == 0 }
-
-    fn Identity(self) String {
-        match self.kind {
+    fn identity(self) String {
+        match self {
             Nothing: ""
             Folder(held): held.Identity()
             Exec(held): held.Identity()
         }
     }
 
-    fn Put(self, key String, file String, cancellable streams.Cancellable, step SealStep) Result<void, values.Fault> {
-        match self.kind {
+    fn put(self, key String, file String, cancellable streams.Cancellable, step SealStep) Result<void, values.Fault> {
+        match self {
             Nothing: .Err(noBackend())
             Folder(held): held.Put(key, file, cancellable, step)
             Exec(held): held.Put(key, file, cancellable, step)
         }
     }
 
-    fn Fetch(self, key String, file String, cancellable streams.Cancellable) Result<void, values.Fault> {
-        match self.kind {
+    fn fetch(self, key String, file String, cancellable streams.Cancellable) Result<void, values.Fault> {
+        match self {
             Nothing: .Err(noBackend())
             Folder(held): held.Fetch(key, file, cancellable)
             Exec(held): held.Fetch(key, file, cancellable)
         }
     }
 
-    fn List(self, prefix String, cancellable streams.Cancellable) Result<cells.List<RemoteObject>, values.Fault> {
-        match self.kind {
+    fn files(self, prefix String, cancellable streams.Cancellable) Result<cells.List<RemoteObject>, values.Fault> {
+        match self {
             Nothing: .Err(noBackend())
             Folder(held): held.List(prefix)
             Exec(held): held.List(prefix, cancellable)
         }
     }
 
-    fn Remove(self, key String) Result<void, values.Fault> {
-        match self.kind {
+    fn delete(self, key String) Result<void, values.Fault> {
+        match self {
             Nothing: .Err(noBackend())
             Folder(held): held.Remove(key)
             Exec(held): held.Remove(key)
         }
     }
 
-    fn Space(self) Result<RemoteSpace, values.Fault> {
-        match self.kind {
+    fn space(self) Result<RemoteSpace, values.Fault> {
+        match self {
             Nothing: .Err(noBackend())
             Folder(held): .Ok(held.Space())
             Exec(held): held.Space()
         }
     }
 
-    fn Close(self) void {
-        match self.kind {
+    fn finish(self) void {
+        match self {
             Exec(held): held.Close()
             _: {}
         }
     }
+}
+
+/// A place that keeps files by name, without folders or locks of its own.
+struct RemoteStore implements cells.Handle<RemoteStore> {
+    kind storeKind
+
+    fn Clone(self) RemoteStore { self.kind.copy() }
+
+    fn Id(self) u64 { self.kind.number() }
+
+    fn Same(self, other RemoteStore) bool { self.Id() == other.Id() }
+
+    fn IsNull(self) bool { self.Id() == 0 }
+
+    fn Identity(self) String { self.kind.identity() }
+
+    fn Put(self, key String, file String, cancellable streams.Cancellable, step SealStep) Result<void, values.Fault> { self.kind.put(key, file, cancellable, step) }
+
+    fn Fetch(self, key String, file String, cancellable streams.Cancellable) Result<void, values.Fault> { self.kind.fetch(key, file, cancellable) }
+
+    fn List(self, prefix String, cancellable streams.Cancellable) Result<cells.List<RemoteObject>, values.Fault> { self.kind.files(prefix, cancellable) }
+
+    fn Remove(self, key String) Result<void, values.Fault> { self.kind.delete(key) }
+
+    fn Space(self) Result<RemoteSpace, values.Fault> { self.kind.space() }
+
+    fn Close(self) void { self.kind.finish() }
 }
 
 struct RemoteSpace {

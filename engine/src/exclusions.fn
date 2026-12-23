@@ -44,9 +44,9 @@ struct Exclusions implements cells.Handle<Exclusions> {
         if startsWith(p, "/") {
             const rel = from(p, 1)
             if hasWildcard(rel) {
-                self.paths().Add(rel)
+                self.paths().Add(strings.Copy(rel))
             } else {
-                discard self.anchored().Add(rel)
+                discard self.anchored().Add(strings.Copy(rel))
             }
             return
         }
@@ -55,7 +55,7 @@ struct Exclusions implements cells.Handle<Exclusions> {
             self.paths().Add("*/" + p)
             return
         }
-        self.names().Add(p)
+        self.names().Add(strings.Copy(p))
     }
 
     fn AddPath(self, relative String) void {

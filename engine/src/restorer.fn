@@ -35,7 +35,7 @@ struct Restorer {
         const found = cells.Texts()
         for path in paths.Items() {
             const dest = self.DestinationFor(path, targetDir)
-            if present(dest) { found.Add(dest) }
+            if present(dest) { found.Add($dest) }
         }
         found
     }

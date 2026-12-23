@@ -141,10 +141,7 @@ struct SnapshotIndex implements cells.Handle<SnapshotIndex> {
         cells.Read(
             self.cell,
             fn(data snapshotIndexData) u64 {
-                match data.packed {
-                    Some(held): held.handle
-                    None: 0
-                }
+                packedHandle(data.packed)
             }
         )
     }
@@ -238,6 +235,13 @@ fn packedText(handle u64, at i32, which i32) String {
     text
 }
 
+fn packedHandle(packed Option<packedIndex>) u64 {
+    match packed {
+        Some(held): held.handle
+        None: 0
+    }
+}
+
 fn indexWith($packed Option<packedIndex>) SnapshotIndex {
     SnapshotIndex {
         cell = cells.NewCell<snapshotIndexData>(
@@ -281,10 +285,8 @@ fn SnapshotIndexEachDigest(file String, visit fn(String) Result<void, values.Fau
         }
     }
     nativeDigestsClose(handle)
-    match failure {
-        Some($fault): .Err(fault)
-        None: .Ok
-    }
+    const problem = failure else { return .Ok }
+    .Err(problem)
 }
 
 fn SnapshotIndexLoad(file String) Result<SnapshotIndex, values.Fault> {

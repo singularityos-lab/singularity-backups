@@ -12,7 +12,12 @@ fn readJson(file String) Result<jsondoc.Node, values.Fault> {
     jsondoc.FromText(data.Text())
 }
 
-fn writeText(file String, content String) bool { values.WriteFile(file, values.OctetsOfText(content)).IsOk() }
+fn writeText(file String, content String) bool {
+    match values.WriteFile(file, values.OctetsOfText(content)) {
+        Ok(_): true
+        Err(_): false
+    }
+}
 
 /// Writes a JSON file whole or not at all.
 fn writeJson(file String, node jsondoc.Node) Result<void, values.Fault> {
@@ -150,7 +155,7 @@ fn compareFolder(
         const copy = e.Copy()
         copy.SetOrigin(snapshot)
         if !before.IsNull() { copy.SetChange(changeSince(before.Lookup(e.Path()), e, dirs)) }
-        result.Add(copy)
+        result.Add($copy)
     }
     if before.IsNull() return result
     for e in before.List(path).Items() {
@@ -158,7 +163,7 @@ fn compareFolder(
         const gone = e.Copy()
         gone.SetChange(Change.Removed)
         gone.SetOrigin(previous)
-        result.Add(gone)
+        result.Add($gone)
     }
     result
 }
@@ -358,13 +363,16 @@ fn restoreTree(
                 failures = failures + 1
                 continue
             }
-            dirs.Add(e)
-            places.Add(dest)
+            dirs.Add($e)
+            places.Add($dest)
             continue
         }
-        restoreEntry(e, dest, merge, attrs, content) else fault {
-            if endsRestore(fault) return .Err(fault)
-            failures = failures + 1
+        match restoreEntry(e, dest, merge, attrs, content) {
+            Ok: {}
+            Err(fault): {
+                if endsRestore(fault) return .Err(fault.Clone())
+                failures = failures + 1
+            }
         }
     }
     for back in range(0, dirs.Size(), 1) {

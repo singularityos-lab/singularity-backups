@@ -68,6 +68,13 @@ fn estimate(folder String, relative String, exclusions Exclusions, deadline i64,
     true
 }
 
+fn statusOf(value Option<i32>) i32 {
+    match value {
+        Some(status): status
+        None: 1
+    }
+}
+
 /// Runs work that pauses, such as waiting for a program, in a program without a loop of its own, and returns its status.
 fn RunWork($work fn() i32) i32 {
     const result = cells.NewCell<Option<i32>>(.None)
@@ -79,7 +86,7 @@ fn RunWork($work fn() i32) i32 {
         }
     )
     while cells.Read(result, fn(value Option<i32>) bool { value.IsNone() }) { discard sit.Iterate(true) }
-    cells.Read(result, fn(value Option<i32>) i32 { value else { 1 } })
+    cells.Read(result, statusOf)
 }
 
 fn copyFault(path String, code i32) values.Fault { values.NewFault("GLib.IOError.FAILED", path + ": " + errorText(code)) }

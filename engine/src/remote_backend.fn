@@ -107,17 +107,16 @@ struct remoteRun implements cells.Handle<remoteRun> {
 fn retrying<T>(delay u32, cancellable streams.Cancellable, attempt fn() Result<T, values.Fault>) Result<T, values.Fault> {
     var turn u32 = 1
     while true {
-        match attempt() {
-            Ok($value): { return .Ok(value) }
-            Err($fault): {
-                if isCancelledFault(fault) return .Err(backupCancelled())
-                const transient = IsBackupError(fault, "FAILED") || IsBackupError(fault, "UNAVAILABLE")
-                if !transient || turn >= remoteAttempts() return .Err(fault)
-                if cancellable.IsCancelled() return .Err(backupCancelled())
-                fibers.Sleep(delay * turn)
-                turn = turn + 1
-            }
+        const value = attempt() else fault {
+            if isCancelledFault(fault) return .Err(backupCancelled())
+            const transient = IsBackupError(fault, "FAILED") || IsBackupError(fault, "UNAVAILABLE")
+            if !transient || turn >= remoteAttempts() return .Err(fault)
+            if cancellable.IsCancelled() return .Err(backupCancelled())
+            fibers.Sleep(delay * turn)
+            turn = turn + 1
+            continue
         }
+        return .Ok(value)
     }
     panic("the loop only returns")
 }
@@ -257,14 +256,15 @@ struct RemoteBackend implements cells.Handle<RemoteBackend> {
         const tmp = joined3(values.UserCacheDirectory(), "singularity-backups", ".repo-" + values.NewUuid())
         discard makeFolders(values.DirectoryName(tmp), 448)
         const found = self.download("repository.json", tmp, never())
-        const read = readJson(tmp)
-        removeFile(tmp)
         match found {
             Ok: {
-                const node = read else fault { return .Err(fault) }
+                const content = readJson(tmp)
+                removeFile(tmp)
+                const node = content else fault { return .Err(fault) }
                 self.useRepository(node.GetObject()) else fault { return .Err(fault) }
             }
             Err(fault): {
+                removeFile(tmp)
                 if !IsBackupError(fault, "NOT_FOUND") return .Err(fault.Clone())
                 self.createRepository() else trouble { return .Err(trouble) }
             }
@@ -347,7 +347,7 @@ struct RemoteBackend implements cells.Handle<RemoteBackend> {
             const name = values.BaseName(o.Key())
             if !endsWith(name, ".manifest") continue
             const info = self.readManifest(cells.Substring(name, 0, cells.Length(name) - 9))
-            if !info.IsNull() { list.Add(info) }
+            if !info.IsNull() { list.Add($info) }
         }
         sortSnapshots(list)
         .Ok(list)
@@ -358,7 +358,8 @@ struct RemoteBackend implements cells.Handle<RemoteBackend> {
         const file = self.cached(snapshot + ".manifest")
         if !values.FileExists(file) {
             const data = self.getSmall("snapshots/" + snapshot + ".manifest") else { return NoSnapshotInfo() }
-            if values.WriteFile(file, data).IsErr() return NoSnapshotInfo()
+            const written = values.WriteFile(file, data) else { return NoSnapshotInfo() }
+            discard written
         }
         const node = readJson(file) else { return NoSnapshotInfo() }
         const o = node.GetObject()
@@ -389,7 +390,8 @@ struct RemoteBackend implements cells.Handle<RemoteBackend> {
         const file = self.cached(snapshot + ".xattrs")
         if !values.FileExists(file) {
             const data = self.getSmall("snapshots/" + snapshot + ".xattrs") else { return NewXattrSet() }
-            if values.WriteFile(file, data).IsErr() return NewXattrSet()
+            const written = values.WriteFile(file, data) else { return NewXattrSet() }
+            discard written
         }
         XattrSetLoad(file)
     }
@@ -550,7 +552,7 @@ struct RemoteBackend implements cells.Handle<RemoteBackend> {
             }
         )
         self.upload("objects/" + name, tmp, run.cancellable, step) else fault { return .Err(fault) }
-        run.objects.Set(name, size)
+        run.objects.Set($name, size)
         run.alter(
             fn(&data remoteRunData) void capture(before, size) {
                 data.sent = before + size
@@ -611,7 +613,7 @@ struct RemoteBackend implements cells.Handle<RemoteBackend> {
                 continue
             }
             sources.Add(source.Clone())
-            if !used.Contains(prefix) && !contains(prefix, "/") { used.Add(prefix) }
+            if !used.Contains(prefix) && !contains(prefix, "/") { used.Add($prefix) }
             run.countItem()
             self.measure(source, source.Path(), "", run) else fault { return .Err(fault) }
         }
@@ -715,7 +717,10 @@ struct RemoteBackend implements cells.Handle<RemoteBackend> {
         const present = self.remoteObjects(never()) else fault { return .Err(fault) }
         for name in present.Keys().Items() {
             if keep.Has(name) continue
-            self.store.Remove(self.key("objects/" + name)) else fault { values.Warn("Backups: " + fault.Message) }
+            match self.store.Remove(self.key("objects/" + name)) {
+                Ok: {}
+                Err(fault): { values.Warn("Backups: " + fault.Message) }
+            }
         }
         .Ok
     }
@@ -833,12 +838,12 @@ struct RemoteBackend implements cells.Handle<RemoteBackend> {
             }
             if !present.Has(name) {
                 missing.Add(e.Path())
-                known.Set(name, false)
+                known.Set($name, false)
                 continue
             }
             const good = self.checkObject(e, name, cancellable) else fault { return .Err(fault) }
             if !good { damaged.Add(e.Path()) }
-            known.Set(name, good)
+            known.Set($name, good)
             seen = seen + e.Size()
             const share = values.RealOfU64(seen) / values.RealOfU64(total) if total > 0 else 1.0
             progress.Call(share, "verifying", e.Path())
@@ -954,15 +959,16 @@ fn RemoteBackendPeek(store RemoteStore, prefix String) Result<jsondoc.Object, va
     discard makeFolders(dir, 448)
     const tmp = joined(dir, ".peek-" + values.NewUuid())
     const found = store.Fetch(prefix + "/repository.json", tmp, never())
-    const read = readJson(tmp)
-    removeFile(tmp)
     match found {
         Ok: {}
         Err(fault): {
+            removeFile(tmp)
             if IsBackupError(fault, "NOT_FOUND") return .Ok(jsondoc.NoObject())
             return .Err(fault.Clone())
         }
     }
-    const node = read else fault { return .Err(fault) }
+    const content = readJson(tmp)
+    removeFile(tmp)
+    const node = content else fault { return .Err(fault) }
     .Ok(node.GetObject())
 }

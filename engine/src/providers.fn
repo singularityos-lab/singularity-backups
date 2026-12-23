@@ -19,8 +19,38 @@ enum providerKind {
 struct Provider implements cells.Handle<Provider> {
     kind providerKind
 
+    fn Clone(self) Provider { self.kind.Clone() }
+
+    fn Same(self, other Provider) bool { self.IdValue() == other.IdValue() }
+
+    fn IsNull(self) bool { self.kind.IsNull() }
+
+    fn IdValue(self) String { self.kind.IdValue() }
+
+    fn Title(self) String { self.kind.Title() }
+
+    fn Description(self) String { self.kind.Description() }
+
+    fn IconName(self) String { self.kind.IconName() }
+
+    fn Available(self, plan BackupPlan) bool { self.kind.Available(plan) }
+
+    /// Readies the data in the staging folder where it needs it, and names the folder to back up.
+    fn Prepare(self, plan BackupPlan, staging String, repository Option<String>) Result<SourceRoot, values.Fault> { self.kind.Prepare(plan, staging, repository) }
+
+    fn RestoreAll(self, backend Backend, snapshot String, plan BackupPlan, cancellable streams.Cancellable) Result<void, values.Fault> { self.kind.RestoreAll(backend, snapshot, plan, cancellable) }
+
+    /// Lists the folders to back up besides the prepared one.
+    fn DataRoots(self, plan BackupPlan) cells.List<SourceRoot> { self.kind.DataRoots(plan) }
+
+    fn AsPluginProvider(self) PluginProvider { self.kind.AsPluginProvider() }
+
+    fn IsPluginProvider(self) bool { !self.AsPluginProvider().IsNull() }
+}
+
+methods providerKind {
     fn Clone(self) Provider {
-        match self.kind {
+        match self {
             Nothing: Provider { kind = .Nothing }
             UserData: Provider { kind = .UserData }
             Flatpak: Provider { kind = .Flatpak }
@@ -29,17 +59,15 @@ struct Provider implements cells.Handle<Provider> {
         }
     }
 
-    fn Same(self, other Provider) bool { self.IdValue() == other.IdValue() }
-
     fn IsNull(self) bool {
-        match self.kind {
+        match self {
             Nothing: true
             _: false
         }
     }
 
     fn IdValue(self) String {
-        match self.kind {
+        match self {
             Nothing: ""
             UserData: "userdata"
             Flatpak: "flatpak"
@@ -49,7 +77,7 @@ struct Provider implements cells.Handle<Provider> {
     }
 
     fn Title(self) String {
-        match self.kind {
+        match self {
             Nothing: ""
             UserData: tr("Personal Files")
             Flatpak: tr("Flatpak Apps")
@@ -59,7 +87,7 @@ struct Provider implements cells.Handle<Provider> {
     }
 
     fn Description(self) String {
-        match self.kind {
+        match self {
             Nothing: ""
             UserData: tr("Your home folder, with documents, pictures, settings and app data")
             Flatpak: tr("Installed apps and their data, reinstalled when you restore")
@@ -69,7 +97,7 @@ struct Provider implements cells.Handle<Provider> {
     }
 
     fn IconName(self) String {
-        match self.kind {
+        match self {
             Nothing: ""
             UserData: "user-home"
             Flatpak: "package-x-generic"
@@ -79,7 +107,7 @@ struct Provider implements cells.Handle<Provider> {
     }
 
     fn Available(self, plan BackupPlan) bool {
-        match self.kind {
+        match self {
             Nothing: false
             UserData: plan.SourceHome() != "" && values.IsDirectory(plan.SourceHome())
             Flatpak: gio.FindProgramInPath("flatpak") != ""
@@ -88,9 +116,8 @@ struct Provider implements cells.Handle<Provider> {
         }
     }
 
-    /// Readies the data in the staging folder where it needs it, and names the folder to back up.
     fn Prepare(self, plan BackupPlan, staging String, repository Option<String>) Result<SourceRoot, values.Fault> {
-        match self.kind {
+        match self {
             Nothing: .Ok(NoSourceRoot())
             UserData: .Ok(userDataRoot(plan, cells.OrEmpty(repository)))
             Flatpak: flatpakRoot(staging)
@@ -100,7 +127,7 @@ struct Provider implements cells.Handle<Provider> {
     }
 
     fn RestoreAll(self, backend Backend, snapshot String, plan BackupPlan, cancellable streams.Cancellable) Result<void, values.Fault> {
-        match self.kind {
+        match self {
             Nothing: .Ok
             UserData: restoreUserData(backend, snapshot, plan, cancellable)
             Flatpak: restoreFlatpak(backend, snapshot, plan, cancellable)
@@ -109,9 +136,8 @@ struct Provider implements cells.Handle<Provider> {
         }
     }
 
-    /// Lists the folders to back up besides the prepared one.
     fn DataRoots(self, plan BackupPlan) cells.List<SourceRoot> {
-        match self.kind {
+        match self {
             Flatpak: flatpakDataRoots(plan)
             Plugin(held): held.DataRoots()
             _: cells.Handles<SourceRoot>()
@@ -119,13 +145,11 @@ struct Provider implements cells.Handle<Provider> {
     }
 
     fn AsPluginProvider(self) PluginProvider {
-        match self.kind {
+        match self {
             Plugin(held): held.Clone()
             _: NoPluginProvider()
         }
     }
-
-    fn IsPluginProvider(self) bool { !self.AsPluginProvider().IsNull() }
 }
 
 fn NoProvider() Provider { Provider { kind = .Nothing } }
@@ -336,8 +360,12 @@ fn abrootAvailable(plan BackupPlan) bool {
         const moment = -last if last < 0 else last
         if now - moment < 300000000 return last > 0
     }
-    const ok = PluginRunnerRun(cells.TextsOf([cmd, "status", "--json"]), 15, abrootEnvironment(plan), never()).IsOk()
-    known.Set(key, now if ok else -now)
+    const asked = PluginRunnerRun(cells.TextsOf([strings.Copy(cmd), "status", "--json"]), 15, abrootEnvironment(plan), never())
+    const ok = match asked {
+        Ok(_): true
+        Err(_): false
+    }
+    known.Set(strings.Copy(key), now if ok else -now)
     ok
 }
 
@@ -351,9 +379,9 @@ fn restoreABRoot(backend Backend, snapshot String, plan BackupPlan, cancellable 
     }
     const argv = cells.Texts()
     if plan.SystemRoot() == "/" { argv.Add("pkexec") }
-    argv.Add(helper)
+    argv.Add(strings.Copy(helper))
     argv.Add("restore-abroot")
-    argv.Add(source)
+    argv.Add(strings.Copy(source))
     const end = RunProgram(argv, false, true, abrootEnvironment(plan), never()) else fault { return .Err(fault) }
     if end.Status == 0 return .Ok
     .Err(Failed(fill("The system configuration was not restored: %s", cells.Strip(end.Errors))))

@@ -16,11 +16,11 @@ enum PluginKind {
 }
 
 methods PluginKind {
-    fn Group(self) String { "Backup Source" if self == PluginKind.Source else "Backup Destination" }
+    fn Group(self) String { match self { Source: "Backup Source" Destination: "Backup Destination" } }
 
-    fn Folder(self) String { "sources" if self == PluginKind.Source else "destinations" }
+    fn Folder(self) String { match self { Source: "sources" Destination: "destinations" } }
 
-    fn Extension(self) String { ".backup-source" if self == PluginKind.Source else ".backup-destination" }
+    fn Extension(self) String { match self { Source: ".backup-source" Destination: ".backup-destination" } }
 }
 
 struct pluginManifestData {
@@ -71,9 +71,9 @@ struct PluginManifest implements cells.Handle<PluginManifest> {
     fn Runnable(self) bool {
         if self.TryExec() != "" && gio.FindProgramInPath(self.TryExec()) == "" return false
         const info = targetInfo(self.Exec()) else { return false }
-        if info.Kind != pathKind.File || info.Mode & 2 != 0 return false
+        if info.Kind != pathKind.File || (info.Mode & 2) != 0 return false
         if info.Owner != 0 && info.Owner != currentUser() return false
-        info.Mode & 73 != 0
+        (info.Mode & 73) != 0
     }
 }
 
@@ -187,7 +187,7 @@ fn PluginRunnerRun(
         if cancellable.IsCancelled() return .Err(Cancelled(tr("Cancelled")))
         return .Err(Failed(fill("%s did not answer in time", name)))
     }
-    if end.Status == 0 return .Ok(end.Output)
+    if end.Status == 0 return .Ok(strings.Copy(end.Output))
     const reason = cells.Strip(end.Errors)
     const last = from(reason, cells.LastIndexOf(reason, "\n") + 1)
     .Err(Failed(last if last != "" else fill("%s failed", name)))
@@ -362,7 +362,7 @@ struct PluginProvider implements cells.Handle<PluginProvider> {
             }
         }
         const result = self.check(plan)
-        checks.Set(exec, result.Clone())
+        checks.Set(strings.Copy(exec), result.Clone())
         self.setReason(result.reason())
         result.available()
     }
@@ -437,7 +437,7 @@ struct PluginProvider implements cells.Handle<PluginProvider> {
         b.SetMemberName("home-path")
         b.AddStringValue(from(path, cells.Length(home)) if startsWith(path, home) else "")
         b.EndObject()
-        self.roots.Add(pluginRoot { name = cells.NewCell<String>(name) path = path exclude = textMembers(r, "exclude") })
+        self.roots.Add(pluginRoot { name = cells.NewCell<String>(strings.Copy(name)) path = strings.Copy(path) exclude = textMembers(r, "exclude") })
     }
 
     fn DataRoots(self) cells.List<SourceRoot> {
@@ -483,7 +483,7 @@ struct PluginProvider implements cells.Handle<PluginProvider> {
             const name = r.GetStringMemberWithDefault("name", "")
             const homePath = r.GetStringMemberWithDefault("home-path", "")
             const path = joined(plan.SourceHome(), homePath) if homePath != "" else r.GetStringMemberWithDefault("path", "")
-            if name != "" && path != "" { targets.Set(name, path) }
+            if name != "" && path != "" { targets.Set(strings.Copy(name), strings.Copy(path)) }
         }
         .Ok(targets)
     }
@@ -510,9 +510,12 @@ struct PluginProvider implements cells.Handle<PluginProvider> {
             if found.IsNull() continue
             const target = targets.At(name)
             discard makeFolders(target, 448)
-            backend.Restore(snapshot, source, target, true, cancellable) else fault {
-                if IsBackupError(fault, "CANCELLED") return .Err(fault)
-                failed.Add(target + ": " + fault.Message)
+            match backend.Restore(snapshot, source, target, true, cancellable) {
+                Ok: {}
+                Err(fault): {
+                    if IsBackupError(fault, "CANCELLED") { return .Err(fault.Clone()) }
+                    failed.Add(target + ": " + fault.Message)
+                }
             }
         }
         const argv = cells.TextsOf([self.manifest.Exec(), "restore", strings.Copy(work)])

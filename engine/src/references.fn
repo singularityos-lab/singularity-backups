@@ -108,7 +108,7 @@ struct ReferenceSet implements cells.Handle<ReferenceSet> {
             last = at
         }
         if nativeFileClose(stream) == 0 return .Err(Failed(fill("Cannot write %s", path)))
-        self.runs().Add(path)
+        self.runs().Add($path)
         self.cell.Edit(fn(&data referenceSetData) void { data.used = 0 })
         .Ok
     }
@@ -137,7 +137,7 @@ struct ReferenceSet implements cells.Handle<ReferenceSet> {
                     continue
                 }
                 const made = self.merge(group) else fault { return .Err(fault) }
-                next.Add(made)
+                next.Add($made)
             }
             self.cell.Edit(fn(&data referenceSetData) void capture(next) { data.runs = next.Clone() })
         }
@@ -172,13 +172,12 @@ struct ReferenceSet implements cells.Handle<ReferenceSet> {
         if failure.IsNone() { failure = mergeRuns(inputs, output, path) }
         for input in inputs.Items() { discard nativeFileClose(input) }
         const closed = nativeFileClose(output) != 0
-        match failure {
-            Some($fault): { return .Err(fault) }
-            None: {}
+        const problem = failure else {
+            if !closed return .Err(Failed(fill("Cannot write %s", path)))
+            for run in group.Items() { removeFile(run) }
+            return .Ok(path)
         }
-        if !closed return .Err(Failed(fill("Cannot write %s", path)))
-        for run in group.Items() { removeFile(run) }
-        .Ok(path)
+        .Err(problem)
     }
 
     fn advance(self) void {

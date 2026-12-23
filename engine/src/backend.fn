@@ -54,8 +54,68 @@ enum backendKind {
 struct Backend implements cells.Handle<Backend> {
     kind backendKind
 
+    fn Clone(self) Backend { self.kind.Clone() }
+
+    fn Id(self) u64 { self.kind.Id() }
+
+    fn Same(self, other Backend) bool { self.Id() == other.Id() }
+
+    fn IsNull(self) bool { self.Id() == 0 }
+
+    fn IdValue(self) String { self.kind.IdValue() }
+
+    fn Location(self) String { self.kind.Location() }
+
+    fn SupportsDedup(self) bool { self.kind.SupportsDedup() }
+
+    fn Open(self, location String) Result<void, values.Fault> { self.kind.Open(location) }
+
+    fn ListSnapshots(self) Result<cells.List<SnapshotInfo>, values.Fault> { self.kind.ListSnapshots() }
+
+    fn CreateSnapshot(
+        self,
+        plan BackupPlan,
+        roots cells.List<SourceRoot>,
+        cancellable streams.Cancellable,
+        progress ProgressFunc
+    ) Result<SnapshotInfo, values.Fault> {
+        self.kind.CreateSnapshot(plan, roots, cancellable, progress)
+    }
+
+    fn ListDirectory(self, snapshot String, path String) Result<cells.List<Entry>, values.Fault> { self.kind.ListDirectory(snapshot, path) }
+
+    /// Finds an entry; the null entry means that the backup does not have it.
+    fn Lookup(self, snapshot String, path String) Result<Entry, values.Fault> { self.kind.Lookup(snapshot, path) }
+
+    /// Returns a plain file or folder with the content of an entry.
+    fn Materialize(self, snapshot String, path String, cancellable streams.Cancellable) Result<String, values.Fault> { self.kind.Materialize(snapshot, path, cancellable) }
+
+    fn Restore(self, snapshot String, path String, target String, merge bool, cancellable streams.Cancellable) Result<void, values.Fault> { self.kind.Restore(snapshot, path, target, merge, cancellable) }
+
+    fn DeleteSnapshot(self, snapshot String) Result<void, values.Fault> { self.kind.DeleteSnapshot(snapshot) }
+
+    fn Verify(self, snapshot String, cancellable streams.Cancellable, progress ProgressFunc) Result<VerifyResult, values.Fault> { self.kind.Verify(snapshot, cancellable, progress) }
+
+    fn Stats(self) Result<RepoStats, values.Fault> { self.kind.Stats() }
+
+    fn Prune(self, keepLast i32) Result<void, values.Fault> { self.kind.Prune(keepLast) }
+
+    fn AsLocalBackend(self) LocalBackend { self.kind.AsLocalBackend() }
+
+    fn AsExecBackend(self) ExecBackend { self.kind.AsExecBackend() }
+
+    fn AsRemoteBackend(self) RemoteBackend { self.kind.AsRemoteBackend() }
+
+    fn IsLocalBackend(self) bool { !self.AsLocalBackend().IsNull() }
+
+    fn IsExecBackend(self) bool { !self.AsExecBackend().IsNull() }
+
+    fn IsRemoteBackend(self) bool { !self.AsRemoteBackend().IsNull() }
+}
+
+methods backendKind {
     fn Clone(self) Backend {
-        match self.kind {
+        match self {
             Nothing: Backend { kind = .Nothing }
             Local(held): Backend { kind = .Local(held.Clone()) }
             Exec(held): Backend { kind = .Exec(held.Clone()) }
@@ -64,7 +124,7 @@ struct Backend implements cells.Handle<Backend> {
     }
 
     fn Id(self) u64 {
-        match self.kind {
+        match self {
             Nothing: 0
             Local(held): held.Id()
             Exec(held): held.Id()
@@ -72,12 +132,8 @@ struct Backend implements cells.Handle<Backend> {
         }
     }
 
-    fn Same(self, other Backend) bool { self.Id() == other.Id() }
-
-    fn IsNull(self) bool { self.Id() == 0 }
-
     fn IdValue(self) String {
-        match self.kind {
+        match self {
             Nothing: ""
             Local(held): held.IdValue()
             Exec(held): held.IdValue()
@@ -86,7 +142,7 @@ struct Backend implements cells.Handle<Backend> {
     }
 
     fn Location(self) String {
-        match self.kind {
+        match self {
             Nothing: ""
             Local(held): held.Location()
             Exec(held): held.Location()
@@ -95,7 +151,7 @@ struct Backend implements cells.Handle<Backend> {
     }
 
     fn SupportsDedup(self) bool {
-        match self.kind {
+        match self {
             Nothing: false
             Local(held): held.SupportsDedup()
             Exec(held): held.SupportsDedup()
@@ -104,7 +160,7 @@ struct Backend implements cells.Handle<Backend> {
     }
 
     fn Open(self, location String) Result<void, values.Fault> {
-        match self.kind {
+        match self {
             Nothing: .Err(noBackend())
             Local(held): held.Open(location)
             Exec(held): held.Open(location)
@@ -113,7 +169,7 @@ struct Backend implements cells.Handle<Backend> {
     }
 
     fn ListSnapshots(self) Result<cells.List<SnapshotInfo>, values.Fault> {
-        match self.kind {
+        match self {
             Nothing: .Err(noBackend())
             Local(held): held.ListSnapshots()
             Exec(held): held.ListSnapshots()
@@ -128,7 +184,7 @@ struct Backend implements cells.Handle<Backend> {
         cancellable streams.Cancellable,
         progress ProgressFunc
     ) Result<SnapshotInfo, values.Fault> {
-        match self.kind {
+        match self {
             Nothing: .Err(noBackend())
             Local(held): held.CreateSnapshot(plan, roots, cancellable, progress)
             Exec(held): held.CreateSnapshot(plan, roots, cancellable, progress)
@@ -137,7 +193,7 @@ struct Backend implements cells.Handle<Backend> {
     }
 
     fn ListDirectory(self, snapshot String, path String) Result<cells.List<Entry>, values.Fault> {
-        match self.kind {
+        match self {
             Nothing: .Err(noBackend())
             Local(held): held.ListDirectory(snapshot, path)
             Exec(held): held.ListDirectory(snapshot, path)
@@ -145,9 +201,8 @@ struct Backend implements cells.Handle<Backend> {
         }
     }
 
-    /// Finds an entry; the null entry means that the backup does not have it.
     fn Lookup(self, snapshot String, path String) Result<Entry, values.Fault> {
-        match self.kind {
+        match self {
             Nothing: .Err(noBackend())
             Local(held): held.Lookup(snapshot, path)
             Exec(held): held.Lookup(snapshot, path)
@@ -155,9 +210,8 @@ struct Backend implements cells.Handle<Backend> {
         }
     }
 
-    /// Returns a plain file or folder with the content of an entry.
     fn Materialize(self, snapshot String, path String, cancellable streams.Cancellable) Result<String, values.Fault> {
-        match self.kind {
+        match self {
             Nothing: .Err(noBackend())
             Local(held): held.Materialize(snapshot, path, cancellable)
             Exec(held): held.Materialize(snapshot, path, cancellable)
@@ -166,7 +220,7 @@ struct Backend implements cells.Handle<Backend> {
     }
 
     fn Restore(self, snapshot String, path String, target String, merge bool, cancellable streams.Cancellable) Result<void, values.Fault> {
-        match self.kind {
+        match self {
             Nothing: .Err(noBackend())
             Local(held): held.Restore(snapshot, path, target, merge, cancellable)
             Exec(held): held.Restore(snapshot, path, target, merge, cancellable)
@@ -175,7 +229,7 @@ struct Backend implements cells.Handle<Backend> {
     }
 
     fn DeleteSnapshot(self, snapshot String) Result<void, values.Fault> {
-        match self.kind {
+        match self {
             Nothing: .Err(noBackend())
             Local(held): held.DeleteSnapshot(snapshot)
             Exec(held): held.DeleteSnapshot(snapshot)
@@ -184,7 +238,7 @@ struct Backend implements cells.Handle<Backend> {
     }
 
     fn Verify(self, snapshot String, cancellable streams.Cancellable, progress ProgressFunc) Result<VerifyResult, values.Fault> {
-        match self.kind {
+        match self {
             Nothing: .Err(noBackend())
             Local(held): held.Verify(snapshot, cancellable, progress)
             Exec(held): held.Verify(snapshot, cancellable, progress)
@@ -193,7 +247,7 @@ struct Backend implements cells.Handle<Backend> {
     }
 
     fn Stats(self) Result<RepoStats, values.Fault> {
-        match self.kind {
+        match self {
             Nothing: .Err(noBackend())
             Local(held): held.Stats()
             Exec(held): held.Stats()
@@ -202,7 +256,7 @@ struct Backend implements cells.Handle<Backend> {
     }
 
     fn Prune(self, keepLast i32) Result<void, values.Fault> {
-        match self.kind {
+        match self {
             Local(held): { return held.Prune(keepLast) }
             Remote(held): { return held.Prune(keepLast) }
             _: {}
@@ -216,31 +270,25 @@ struct Backend implements cells.Handle<Backend> {
     }
 
     fn AsLocalBackend(self) LocalBackend {
-        match self.kind {
+        match self {
             Local(held): held.Clone()
             _: NoLocalBackend()
         }
     }
 
     fn AsExecBackend(self) ExecBackend {
-        match self.kind {
+        match self {
             Exec(held): held.Clone()
             _: NoExecBackend()
         }
     }
 
     fn AsRemoteBackend(self) RemoteBackend {
-        match self.kind {
+        match self {
             Remote(held): held.Clone()
             _: NoRemoteBackend()
         }
     }
-
-    fn IsLocalBackend(self) bool { !self.AsLocalBackend().IsNull() }
-
-    fn IsExecBackend(self) bool { !self.AsExecBackend().IsNull() }
-
-    fn IsRemoteBackend(self) bool { !self.AsRemoteBackend().IsNull() }
 }
 
 fn noBackend() values.Fault { Unavailable(tr("The backup engine failed")) }

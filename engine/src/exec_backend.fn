@@ -45,7 +45,7 @@ struct ExecBackend implements cells.Handle<ExecBackend> {
         }
         const argv = argumentsOf(adapter, cells.TextsOf(arguments))
         const end = RunProgram(argv, true, true, cells.TextTable(), cancellable) else fault { return .Err(fault) }
-        if end.Status == 0 return .Ok(end.Output)
+        if end.Status == 0 return .Ok(strings.Copy(end.Output))
         const reason = cells.Strip(end.Errors)
         if end.Status == 2 return .Err(NotFound(reason))
         .Err(engineFailure(reason))
@@ -186,7 +186,7 @@ struct ExecBackend implements cells.Handle<ExecBackend> {
             const gone = before.At(key)
             gone.SetChange(Change.Removed)
             gone.SetOrigin(previous)
-            current.Add(gone)
+            current.Add(gone.Clone())
         }
         .Ok(current)
     }
@@ -266,7 +266,7 @@ fn NewExecBackend(adapter String) ExecBackend {
     }
 }
 
-fn engineFailure(reason String) values.Fault { Failed(reason if reason != "" else tr("The backup engine failed")) }
+fn engineFailure(reason String) values.Fault { Failed(strings.Copy(reason) if reason != "" else tr("The backup engine failed")) }
 
 fn parseAnswer(text String) Result<jsondoc.Node, values.Fault> {
     const node = jsondoc.FromText(text) else fault { return .Err(fault) }

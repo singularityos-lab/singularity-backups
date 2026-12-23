@@ -335,7 +335,7 @@ struct LocalBackend implements cells.Handle<LocalBackend> {
         for name in names.Items() {
             if startsWith(name, ".") continue
             const info = self.readManifest(name)
-            if !info.IsNull() { list.Add(info) }
+            if !info.IsNull() { list.Add(info.Clone()) }
         }
         sortSnapshots(list)
         .Ok(list)
@@ -577,7 +577,7 @@ struct LocalBackend implements cells.Handle<LocalBackend> {
         const partial = joined(self.partialDir(), id)
         self.clearPartial()
         const tree = joined(partial, "tree")
-        if makeFolders(partial if self.objectsMode() else tree, 448) != 0 return .Err(self.notWritable())
+        if makeFolders(strings.Copy(partial) if self.objectsMode() else strings.Copy(tree), 448) != 0 return .Err(self.notWritable())
         var run = backupRun {
             plan = plan.Clone()
             cancellable = cancellable.Clone()
@@ -589,7 +589,7 @@ struct LocalBackend implements cells.Handle<LocalBackend> {
             anchors = cells.TextTable()
             index = NoIndexWriter()
             attrs = NewXattrSet()
-            tree = tree
+            tree = strings.Copy(tree)
             incoming = joined(self.objectsDir(), ".incoming")
             breath = newBreather()
             counts = cells.NewCell<runData>(
