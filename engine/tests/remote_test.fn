@@ -27,7 +27,10 @@ struct remoteFixture {
 
     fn roots(self) cells.List<SourceRoot> { rootsOf(self.plan, self.cache, .None) }
 
-    fn backup(self, b RemoteBackend) SnapshotInfo { b.CreateSnapshot(self.plan, self.roots(), never(), quiet()) else fault { panic(fault.Message) } }
+    fn backup(self, b RemoteBackend) SnapshotInfo {
+        const found = b.CreateSnapshot(self.plan, self.roots(), never(), quiet()) else fault { panic(fault.Message) }
+        found
+    }
 
     fn objectsDir(self) String { joined3(self.remote, place(), "objects") }
 
@@ -46,7 +49,7 @@ fn newRemoteFixture() remoteFixture {
     putFile(home + "/empty.txt", "")
     const big = values.NewOctets(3145745)
     for at in range(0, big.Size(), 1) { big.Set(at, values.ByteOfI64(i64.From(at) * 7919)) }
-    expect(values.WriteFile(home + "/Pictures/big.raw", big).IsOk())
+    done(values.WriteFile(home + "/Pictures/big.raw", big))
     expect(makeSymlink("Documents/report.txt", home + "/latest-report") == 0)
     remoteFixture { plan = planFor(home) store = NewFolderStore(remote).AsStore() home = home remote = remote cache = makeDir("rcache") }
 }
@@ -147,7 +150,7 @@ test "a damaged remote object is found and sent again" {
             const data = values.ReadFile(victim) else fault { panic(fault.Message) }
             const middle = data.Size() / 2
             data.Set(middle, data.At(middle) ^ 85)
-            expect(values.WriteFile(victim, data).IsOk())
+            done(values.WriteFile(victim, data))
             const v = b.Verify(s.IdValue(), never(), NoProgressFunc()) else fault { panic(fault.Message) }
             expect(!v.Ok() && v.Damaged().Size() == 1 && v.Damaged().At(0) == "userdata/Pictures/big.raw")
             expect(!values.FileExists(victim))
@@ -237,7 +240,7 @@ test "a source plugin backs up its folders and restores them" {
             expect(p.Available(f.plan))
             const roots = cells.Handles<SourceRoot>()
             const root = p.Prepare(f.plan, makeDir("pstaging")) else fault { panic(fault.Message) }
-            roots.Add(root)
+            roots.Add($root)
             roots.AddAll(p.DataRoots())
             expect(p.HomeExclusions().Size() == 1 && p.Warnings().Size() == 1)
             const s = f.backend.CreateSnapshot(f.plan, roots, never(), quiet()) else fault { panic(fault.Message) }

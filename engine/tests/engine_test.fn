@@ -34,7 +34,7 @@ test "the first backup holds the files as they are" {
             expect(!values.FileExists(f.tree(s, ".cache")))
             expect(!values.FileExists(f.tree(s, "Downloads/big.part")))
             expect(isLink(f.tree(s, "latest-report")))
-            expect(infoOf(f.tree(s, "Documents/report.txt")).Mode & 146 == 0)
+            expect((infoOf(f.tree(s, "Documents/report.txt")).Mode & 146) == 0)
             const list = f.snapshots()
             expect(list.Size() == 1)
             expect(list.At(0).Label() == "first")
@@ -100,7 +100,8 @@ test "equal files are kept once" {
 }
 
 fn restored(r Restorer, s SnapshotInfo, paths cells.List<String>, target String, policy ConflictPolicy) cells.List<String> {
-    r.Restore(s.IdValue(), paths, target, policy, never()) else fault { panic(fault.Message) }
+    const found = r.Restore(s.IdValue(), paths, target, policy, never()) else fault { panic(fault.Message) }
+    found
 }
 
 test "restored files respect the ones that are there" {
@@ -244,7 +245,10 @@ test "the system configuration is read from more files" {
     expect(c.RepositoryName() == "Copies")
     const d = SystemConfigLoad(cells.Texts())
     expect(d.Backend() == "local" && d.Offers("abroot"))
-    expect(BackendRegistryCreate("nonexistent").IsErr())
+    match BackendRegistryCreate("nonexistent") {
+        Ok(_): panic("a backend nobody has was made")
+        Err(_): {}
+    }
     const local = BackendRegistryCreate("local") else fault { panic(fault.Message) }
     const exec = BackendRegistryCreate("exec:/bin/true") else fault { panic(fault.Message) }
     expect(local.IsLocalBackend())
@@ -273,7 +277,7 @@ test "the installed apps are listed and installed again" {
             expect(p.Available(f.plan))
             const roots = f.roots()
             const root = p.Prepare(f.plan, makeDir("staging"), .None) else fault { panic(fault.Message) }
-            roots.Add(root)
+            roots.Add($root)
             const s = f.backend.CreateSnapshot(f.plan, roots, never(), quiet()) else fault { panic(fault.Message) }
             expect(!f.lookup(s, "flatpak/apps.json").IsNull())
             done(p.RestoreAll(f.backend.AsBackend(), s.IdValue(), f.plan, never()))
@@ -311,7 +315,7 @@ test "the system configuration of ABRoot is offered only where it works" {
             plan.SetSystemHelper(helper)
             const roots = cells.Handles<SourceRoot>()
             const root = p.Prepare(plan, f.repo, .None) else fault { panic(fault.Message) }
-            roots.Add(root)
+            roots.Add($root)
             const s = f.backend.CreateSnapshot(plan, roots, never(), quiet()) else fault { panic(fault.Message) }
             expect(!f.lookup(s, "abroot/extra/packages.add").IsNull())
             putFile(sys + "/etc/abroot/abroot.json", "{\"packages\": []}")
@@ -727,12 +731,12 @@ test "files are copied again when they have too many links" {
             const all = cells.Handles<SnapshotInfo>()
             const s1 = f.backup()
             expect(s1.AddedFiles() == 13)
-            all.Add(s1)
+            all.Add(s1.Clone())
             for _ in range(0, 3, 1) {
                 const next = f.backup()
                 expect(next.AddedFiles() == 0)
                 if all.Size() != 2 { expect(f.backend.LastAnchorCopies() > 0) }
-                all.Add(next)
+                all.Add($next)
             }
             for s in all.Items() {
                 for at in range(0, 10, 1) {
@@ -793,7 +797,7 @@ test "unused objects are found without keeping the names in memory" {
             for at in range(0, loaded.Size(), 1) { expect(streamed.At(at) == loaded.DigestAt(at)) }
             const data = values.ReadFile(index) else fault { panic(fault.Message) }
             data.Resize(data.Size() - 3)
-            expect(values.WriteFile(index, data).IsOk())
+            done(values.WriteFile(index, data))
             const kept = countObjects(f.repo)
             nextSecond()
             const s3 = f.backup()
@@ -807,7 +811,7 @@ fn bigData() values.Octets {
     const turn = values.NewOctets(1048576)
     for at in range(0, 1048576, 1) { turn.Set(at, values.ByteOfI32(at * 31 + at / 4096)) }
     const data = values.NewOctets(0)
-    for _ in range(0, 70, 1) { data.AddRange(turn) }
+    for _ in range(0, 70, 1) { data.AddRange(turn, 0, turn.Size()) }
     data
 }
 
@@ -824,7 +828,7 @@ test "a large file goes on from where a stopped backup left it" {
         fn() void {
             const f = newFixture("objects")
             const big = f.home + "/big.bin"
-            expect(values.WriteFile(big, bigData()).IsOk())
+            done(values.WriteFile(big, bigData()))
             const expected = shaOf(big)
             const stop = streams.NewCancellable()
             const trigger = stop.Clone()

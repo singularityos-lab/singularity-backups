@@ -60,13 +60,19 @@ fn getFile(path String) String {
     data.Text()
 }
 
-fn infoOf(path String) pathInfo { quietInfo(path) else { panic("missing " + path) } }
+fn infoOf(path String) pathInfo {
+    const found = quietInfo(path) else { panic("missing " + path) }
+    found
+}
 
 fn sha(text String) String { platform.ComputeForText(platform.ChecksumType.Sha256, text) }
 
-fn shaOf(path String) String { digestOf(path) else fault { panic(fault.Message) } }
+fn shaOf(path String) String {
+    const found = digestOf(path) else fault { panic(fault.Message) }
+    found
+}
 
-fn listOf(values [String]) cells.List<String> { cells.TextsOf(values) }
+fn listOf(items [String]) cells.List<String> { cells.TextsOf(items) }
 
 /// Lets a second pass, so that the next backup gets another name.
 fn nextSecond() void { fibers.Sleep(1100) }
@@ -107,26 +113,39 @@ struct fixture {
 
     fn backupAs(self, label String) SnapshotInfo {
         self.plan.SetLabel(label)
-        self.backend.CreateSnapshot(self.plan, self.roots(), never(), quiet()) else fault { panic(fault.Message) }
+        const found = self.backend.CreateSnapshot(self.plan, self.roots(), never(), quiet()) else fault { panic(fault.Message) }
+        found
     }
 
     fn tree(self, s SnapshotInfo, rel String) String {
         joined(joined(joined3(self.repo, "snapshots", s.IdValue()), "tree/userdata"), rel)
     }
 
-    fn snapshots(self) cells.List<SnapshotInfo> { self.backend.ListSnapshots() else fault { panic(fault.Message) } }
+    fn snapshots(self) cells.List<SnapshotInfo> {
+        const found = self.backend.ListSnapshots() else fault { panic(fault.Message) }
+        found
+    }
 
-    fn verify(self, s SnapshotInfo) VerifyResult { self.backend.Verify(s.IdValue(), never(), NoProgressFunc()) else fault { panic(fault.Message) } }
+    fn verify(self, s SnapshotInfo) VerifyResult {
+        const found = self.backend.Verify(s.IdValue(), never(), NoProgressFunc()) else fault { panic(fault.Message) }
+        found
+    }
 
-    fn list(self, s SnapshotInfo, path String) cells.List<Entry> { self.backend.ListDirectory(s.IdValue(), path) else fault { panic(fault.Message) } }
+    fn list(self, s SnapshotInfo, path String) cells.List<Entry> {
+        const found = self.backend.ListDirectory(s.IdValue(), path) else fault { panic(fault.Message) }
+        found
+    }
 
-    fn lookup(self, s SnapshotInfo, path String) Entry { self.backend.Lookup(s.IdValue(), path) else fault { panic(fault.Message) } }
+    fn lookup(self, s SnapshotInfo, path String) Entry {
+        const found = self.backend.Lookup(s.IdValue(), path) else fault { panic(fault.Message) }
+        found
+    }
 }
 
 fn rootsOf(plan BackupPlan, staging String, repository Option<String>) cells.List<SourceRoot> {
     const roots = cells.Handles<SourceRoot>()
     const root = NewUserDataProvider().Prepare(plan, staging, repository) else fault { panic(fault.Message) }
-    roots.Add(root)
+    roots.Add($root)
     roots
 }
 
