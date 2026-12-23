@@ -238,7 +238,7 @@ fn flatpakRoot(staging String) Result<SourceRoot, values.Fault> {
     const dir = joined(staging, "flatpak")
     discard makeFolders(dir, 448)
     const argv = cells.TextsOf(["flatpak", "list", "--app", "--columns=application,origin,branch,installation"])
-    const end = runProgram(argv, true, false, cells.TextTable(), never()) else fault { return .Err(fault) }
+    const end = RunProgram(argv, true, false, cells.TextTable(), never()) else fault { return .Err(fault) }
     if end.Status != 0 return .Err(Failed(tr("Cannot list the installed Flatpak apps")))
     const text = FlatpakProviderToJson(FlatpakProviderParseList(end.Output))
     const written = values.WriteFile(joined(dir, "apps.json"), values.OctetsOfText(text)) else fault { return .Err(fault) }
@@ -279,7 +279,7 @@ fn restoreFlatpak(backend Backend, snapshot String, plan BackupPlan, cancellable
         const installation = "--system" if app.Installation() == "system" else "--user"
         const name = app.AppId() + "//" + app.Branch() if app.Branch() != "" else app.AppId()
         const argv = cells.TextsOf(["flatpak", "install", installation, "--noninteractive", "-y", app.Origin(), name])
-        const end = runProgram(argv, false, false, cells.TextTable(), never()) else fault { return .Err(fault) }
+        const end = RunProgram(argv, false, false, cells.TextTable(), never()) else fault { return .Err(fault) }
         if end.Status != 0 { failed.Add(app.AppId()) }
     }
     if failed.Size() == 0 return .Ok
@@ -354,7 +354,7 @@ fn restoreABRoot(backend Backend, snapshot String, plan BackupPlan, cancellable 
     argv.Add(helper)
     argv.Add("restore-abroot")
     argv.Add(source)
-    const end = runProgram(argv, false, true, abrootEnvironment(plan), never()) else fault { return .Err(fault) }
+    const end = RunProgram(argv, false, true, abrootEnvironment(plan), never()) else fault { return .Err(fault) }
     if end.Status == 0 return .Ok
     .Err(Failed(fill("The system configuration was not restored: %s", cells.Strip(end.Errors))))
 }

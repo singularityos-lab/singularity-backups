@@ -1,0 +1,51 @@
+package main
+
+import backups.engine as engine
+import sinty.cells
+import sinty.values
+import sit.gio
+import std.text as strings
+
+fn fail(message String) i32 {
+    values.PrintError(message + "\n")
+    1
+}
+
+fn contains(value String, part String) bool { cells.IndexOf(value, part, 0) >= 0 }
+
+/// Tells why a folder is not a finished backup of the configuration, or gives the folder without links.
+fn checkedBackup(path String) Result<String, String> {
+    const real = cells.OrEmpty(engine.RealPath(path))
+    if !strings.EndsWith(real, "/tree/abroot") return .Err("not a backup of the ABRoot configuration: " + path)
+    const snapshot = values.DirectoryName(values.DirectoryName(real))
+    const manifest = values.ReadFile(values.JoinPath([strings.Copy(snapshot), "manifest.json"])) else fault {
+        return .Err("the backup has no manifest: " + fault.Message)
+    }
+    const text = manifest.Text()
+    if !contains(text, "\"complete\" : true") && !contains(text, "\"complete\": true") return .Err("the backup is incomplete")
+    if !values.FileExists(values.JoinPath([snapshot, "index"])) return .Err("the backup has no index")
+    .Ok(real)
+}
+
+fn restore(path String) i32 {
+    const source = checkedBackup(path) else problem { return fail(problem) }
+    const set = cells.OrEmpty(values.EnvironmentText("SINGULARITY_BACKUPS_SYSTEM_ROOT"))
+    const root = if set == "" { "/" } else { set }
+    const target = values.JoinPath([strings.Copy(root), "etc", "abroot"])
+    discard values.MakeDirectories(values.DirectoryName(target))
+    engine.CopyConfiguration(source, target) else fault { return fail("restore failed: " + fault.Message) }
+    if root != "/" || gio.FindProgramInPath("abroot") == "" return 0
+    const end = engine.RunProgram(cells.TextsOf(["abroot", "pkg", "sync"]), true, true, cells.TextTable(), engine.Never()) else fault {
+        return fail("abroot pkg sync failed: " + fault.Message)
+    }
+    values.Print(end.Output)
+    values.PrintError(end.Errors)
+    if end.Status != 0 return fail("abroot pkg sync failed")
+    0
+}
+
+fn main(args [String]) i32 {
+    if len(args) != 3 || args[1] != "restore-abroot" return fail("usage: singularity-backups-system-helper restore-abroot SNAPSHOT/tree/abroot")
+    const path = strings.Copy(args[2])
+    engine.RunWork(fn() i32 capture($path) { restore(path) })
+}

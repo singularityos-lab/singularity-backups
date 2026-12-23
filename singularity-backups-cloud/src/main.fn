@@ -1,0 +1,375 @@
+package main
+
+import backups.engine as engine
+import sinty
+import sinty.cells
+import sinty.cloud
+import sinty.fibers
+import sinty.i18n
+import sinty.jsondoc
+import sinty.platform
+import sinty.streams
+import sinty.values
+import sit
+import std.text as strings
+
+fn tr(message String) String { i18n.TrIn("singularity-backups", message) }
+
+fn answer(o jsondoc.Object) void { values.Print(jsondoc.ToString(jsondoc.ObjectNode(o), false) + "\n") }
+
+fn done() jsondoc.Object {
+    const o = jsondoc.NewObject()
+    o.SetBooleanMember("ok", true)
+    o
+}
+
+fn fail(code String, message String) void {
+    const o = jsondoc.NewObject()
+    o.SetBooleanMember("ok", false)
+    o.SetStringMember("error", code)
+    o.SetStringMember("message", message)
+    answer(o)
+}
+
+fn accountsError(fault values.Fault, name String) bool { fault.Matches("Singularity.Accounts.AccountsError." + name) }
+
+fn ioError(fault values.Fault, name String) bool { fault.Matches("GLib.IOError." + name) }
+
+fn codeFor(fault values.Fault) String {
+    if accountsError(fault, "NOT_FOUND") return "not-found"
+    for name in ["NETWORK", "UNAVAILABLE"] {
+        if accountsError(fault, name) return "offline"
+    }
+    for name in ["HOST_UNREACHABLE", "NETWORK_UNREACHABLE", "CONNECTION_REFUSED", "TIMED_OUT"] {
+        if ioError(fault, name) return "offline"
+    }
+    if strings.StartsWith(fault.Code, "GLib.ResolverError.") return "offline"
+    if accountsError(fault, "NEEDS_REAUTH") || accountsError(fault, "AUTH_FAILED") return "auth"
+    if ioError(fault, "NO_SPACE") return "no-space"
+    "failed"
+}
+
+/// Loads the accounts; tells whether their service runs.
+fn loadAccounts() bool {
+    const loaded = fibers.Await<bool>(
+        fn(given fibers.Answer<bool>) void {
+            const back = given.Clone()
+            sinty.AccountsManagerDefault().Load(fn() void capture($back) { back.Give(true) })
+        }
+    )
+    loaded && sinty.AccountsManagerDefault().Available()
+}
+
+fn addQuota(o jsondoc.Object, account String) void {
+    const drive = cloud.CloudDriveForAccount(account)
+    const cancel = streams.NewCancellable()
+    const stopping = cancel.Clone()
+    const timer = sit.AddTimeout(
+        sit.PriorityDefault(),
+        8000,
+        fn() bool capture($stopping) {
+            stopping.Cancel()
+            false
+        }
+    )
+    const asked = drive.Quota(cancel)
+    if !cancel.IsCancelled() { discard sit.RemoveSource(timer) }
+    const answered = asked else { return }
+    const quota = answered else { return }
+    o.SetIntMember("used", quota.Used)
+    if quota.Total >= 0 { o.SetIntMember("total", quota.Total) }
+}
+
+fn describe(account sinty.Account) Option<jsondoc.Object> {
+    if cloud.CloudDriveForAccount(account.Id()).IsNull() return .None
+    const o = jsondoc.NewObject()
+    const identity = account.Identity()
+    o.SetStringMember("id", account.Id())
+    o.SetStringMember("name", if account.DisplayName() != "" { account.DisplayName() } else { strings.Copy(identity) })
+    o.SetStringMember("detail", if identity != "" { account.ProviderName() + ", " + identity } else { account.ProviderName() })
+    o.SetStringMember("icon", account.IconName())
+    o.SetBooleanMember("available", account.Healthy())
+    if account.Healthy() { addQuota(o, account.Id()) } else {
+        o.SetStringMember("reason", tr("Sign in to the account again in Settings, Online Accounts"))
+    }
+    .Some(o)
+}
+
+fn listTargets() i32 {
+    const list = jsondoc.NewArray()
+    if loadAccounts() {
+        var accounts = sinty.AccountsManagerDefault().GetAccountsFor(sinty.AccountsCapability.Files)
+        var index = 0
+        while index < accounts.Len() {
+            const account = accounts.At(index, fn(found sinty.Account) sinty.Account { found.Clone() }) else { break }
+            index += 1
+            const described = describe(account) else { continue }
+            list.AddObjectElement(described)
+        }
+    }
+    values.Print(jsondoc.ToString(jsondoc.ArrayNode(list), false) + "\n")
+    0
+}
+
+fn entryTable() cells.Map<String, cloud.CloudEntry> { cells.TextMap<cloud.CloudEntry>(fn(entry cloud.CloudEntry) cloud.CloudEntry { entry.Clone() }) }
+
+fn folderPart(key String) String {
+    const slash = cells.LastIndexOf(key, "/")
+    if slash < 0 return ""
+    cells.Substring(key, 0, slash)
+}
+
+/// Keeps the objects of a backup as files of an online account, with the folders it has seen.
+struct cloudDestination {
+    drive cloud.CloudDrive
+    root cloud.CloudEntry
+    folders cells.Map<String, cloud.CloudEntry>
+    children cells.Map<String, cells.Map<String, cloud.CloudEntry>>
+
+    fn forget(self) void {
+        self.folders.Clear()
+        self.children.Clear()
+        self.folders.Set("", self.root.Clone())
+    }
+
+    fn entriesIn(self, folder cloud.CloudEntry) Result<cells.Map<String, cloud.CloudEntry>, values.Fault> {
+        const id = folder.IdValue()
+        const known = self.children.Get(id)
+        match known {
+            Some(table): { return .Ok(table.Clone()) }
+            None: {}
+        }
+        const table = entryTable()
+        const listed = self.drive.List(id, streams.NoCancellable()) else fault { return .Err(fault) }
+        for entry in listed.Items() { table.Set(entry.Name(), entry.Clone()) }
+        self.children.Set(id, table.Clone())
+        .Ok(table)
+    }
+
+    /// Finds a folder by its path, making what is missing when wanted; the missing entry when it is not there.
+    fn folderAt(self, path String, create bool) Result<cloud.CloudEntry, values.Fault> {
+        const known = self.folders.Get(path)
+        match known {
+            Some(entry): { return .Ok(entry.Clone()) }
+            None: {}
+        }
+        if path == "" return .Ok(self.root.Clone())
+        const parent = self.folderAt(folderPart(path), create) else fault { return .Err(fault) }
+        if parent.IsNull() return .Ok(cloud.NoCloudEntry())
+        const name = values.BaseName(path)
+        const entries = self.entriesIn(parent) else fault { return .Err(fault) }
+        var found = values.ValueOr<cloud.CloudEntry>(entries.Get(name), cloud.NoCloudEntry())
+        if found.IsNull() || !found.IsFolder() {
+            if !create return .Ok(cloud.NoCloudEntry())
+            const made = self.drive.CreateFolder(parent.IdValue(), name, streams.NoCancellable()) else fault { return .Err(fault) }
+            entries.Set(name, made.Clone())
+            self.children.Set(made.IdValue(), entryTable())
+            found = made
+        }
+        self.folders.Set(strings.Copy(path), found.Clone())
+        .Ok(found)
+    }
+
+    fn fileAt(self, key String) Result<cloud.CloudEntry, values.Fault> {
+        const folder = self.folderAt(folderPart(key), false) else fault { return .Err(fault) }
+        if folder.IsNull() return .Ok(cloud.NoCloudEntry())
+        const entries = self.entriesIn(folder) else fault { return .Err(fault) }
+        const found = values.ValueOr<cloud.CloudEntry>(entries.Get(values.BaseName(key)), cloud.NoCloudEntry())
+        if found.IsNull() || found.IsFolder() return .Ok(cloud.NoCloudEntry())
+        .Ok(found)
+    }
+
+    fn collect(self, folder cloud.CloudEntry, path String, list jsondoc.Array) Result<void, values.Fault> {
+        const entries = self.entriesIn(folder) else fault { return .Err(fault) }
+        const names = entries.Keys()
+        names.Sort(fn(first String, second String) i32 { cells.CompareTexts(first, second) })
+        for name in names.Items() {
+            const entry = entries.At(name)
+            const key = if path == "" { strings.Copy(name) } else { path + "/" + name }
+            if entry.IsFolder() {
+                self.folders.Set(strings.Copy(key), entry.Clone())
+                self.collect(entry, key, list) else fault { return .Err(fault) }
+                continue
+            }
+            const o = jsondoc.NewObject()
+            o.SetStringMember("key", key)
+            o.SetIntMember("size", values.MaxLong(entry.Size(), 0))
+            list.AddObjectElement(o)
+        }
+        .Ok
+    }
+
+    fn put(self, key String, file String) Result<void, values.Fault> {
+        const folder = self.folderAt(folderPart(key), true) else fault { return .Err(fault) }
+        const name = values.BaseName(key)
+        const last = cells.NewCell<i64>(0)
+        const uploaded = self.drive.UploadShowing(
+            folder.IdValue(),
+            name,
+            platform.FileForPath(file),
+            streams.NoCancellable(),
+            fn(moved i64, total i64) void capture($last) {
+                const before = cells.Read(last, fn(value i64) i64 { value })
+                if moved - before < 262144 && moved != total return
+                last.Edit(fn(&value i64) void capture(moved) { value = moved })
+                const step = jsondoc.NewObject()
+                step.SetIntMember("progress", moved)
+                answer(step)
+            }
+        )
+        const entry = uploaded else fault { return .Err(fault) }
+        const entries = self.entriesIn(folder) else fault { return .Err(fault) }
+        entries.Set(name, entry)
+        answer(done())
+        .Ok
+    }
+
+    fn fetch(self, key String, file String) Result<void, values.Fault> {
+        const entry = self.fileAt(key) else fault { return .Err(fault) }
+        if entry.IsNull() {
+            fail("not-found", key + " is missing")
+            return .Ok
+        }
+        const got = self.drive.Download(entry, platform.FileForPath(file), streams.NoCancellable()) else fault { return .Err(fault) }
+        discard got
+        answer(done())
+        .Ok
+    }
+
+    fn list(self, prefix String) Result<void, values.Fault> {
+        const found = jsondoc.NewArray()
+        const folder = self.folderAt(prefix, false) else fault { return .Err(fault) }
+        if !folder.IsNull() {
+            discard self.children.Unset(folder.IdValue())
+            self.collect(folder, prefix, found) else fault { return .Err(fault) }
+        }
+        const o = done()
+        o.SetArrayMember("entries", found)
+        answer(o)
+        .Ok
+    }
+
+    fn remove(self, key String) Result<void, values.Fault> {
+        const entry = self.fileAt(key) else fault { return .Err(fault) }
+        if !entry.IsNull() {
+            const gone = self.drive.Delete(entry, streams.NoCancellable()) else fault { return .Err(fault) }
+            discard gone
+            const folder = values.ValueOr<cloud.CloudEntry>(self.folders.Get(folderPart(key)), cloud.NoCloudEntry())
+            if !folder.IsNull() {
+                match self.children.Get(folder.IdValue()) {
+                    Some(table): { discard table.Unset(values.BaseName(key)) }
+                    None: {}
+                }
+            }
+        }
+        answer(done())
+        .Ok
+    }
+
+    fn space(self) Result<void, values.Fault> {
+        const quota = self.drive.Quota(streams.NoCancellable()) else fault { return .Err(fault) }
+        var used i64 = 0
+        var total i64 = 0
+        match quota {
+            Some(found): {
+                used = found.Used
+                total = values.MaxLong(found.Total, 0)
+            }
+            None: {}
+        }
+        const o = done()
+        o.SetIntMember("used", used)
+        o.SetIntMember("total", total)
+        answer(o)
+        .Ok
+    }
+
+    fn work(self, op String, key String, request jsondoc.Object) Result<void, values.Fault> {
+        if op == "hello" {
+            const o = done()
+            o.SetIntMember("protocol", 1)
+            answer(o)
+            return .Ok
+        }
+        if op == "put" return self.put(key, request.GetStringMember("file"))
+        if op == "get" return self.fetch(key, request.GetStringMember("file"))
+        if op == "list" return self.list(request.GetStringMemberWithDefault("prefix", ""))
+        if op == "delete" return self.remove(key)
+        if op == "space" return self.space()
+        fail("unsupported", "unknown operation " + op)
+        .Ok
+    }
+
+    fn handle(self, request jsondoc.Object) void {
+        const key = request.GetStringMemberWithDefault("key", "")
+        if strings.StartsWith(key, "/") || cells.IndexOf(key, "..", 0) >= 0 {
+            fail("failed", "invalid key")
+            return
+        }
+        self.work(request.GetStringMemberWithDefault("op", ""), key, request) else fault {
+            const code = codeFor(fault)
+            if code != "not-found" { self.forget() }
+            fail(code, fault.Message)
+        }
+    }
+}
+
+fn newDestination(drive cloud.CloudDrive) cloudDestination {
+    const root = cloud.NewCloudEntry()
+    if !drive.IsNull() {
+        root.SetIdValue(drive.RootId())
+        root.SetIsFolder(true)
+    }
+    const made = cloudDestination {
+        drive = drive.Clone()
+        root = root
+        folders = entryTable()
+        children = cells.TextMap<cells.Map<String, cloud.CloudEntry>>(
+            fn(table cells.Map<String, cloud.CloudEntry>) cells.Map<String, cloud.CloudEntry> { table.Clone() }
+        )
+    }
+    made.forget()
+    made
+}
+
+fn requestIn(line String) Option<jsondoc.Object> {
+    const node = jsondoc.FromText(line) else { return .None }
+    if node.GetNodeType() != jsondoc.NodeType.Object return .None
+    .Some(node.GetObject())
+}
+
+fn serve(account String) i32 {
+    const input = streams.InputFromDescriptor(0, false)
+    const available = loadAccounts()
+    const known = available && sinty.AccountsManagerDefault().GetAccount(account).IsSome()
+    const drive = if known { cloud.CloudDriveForAccount(account) } else { cloud.NoCloudDrive() }
+    const destination = newDestination(drive)
+    while true {
+        const got = input.ReadLine(streams.NoCancellable()) else { break }
+        const line = got else { break }
+        const request = requestIn(line) else {
+            fail("failed", "not a request")
+            continue
+        }
+        if drive.IsNull() && request.GetStringMemberWithDefault("op", "") != "hello" {
+            if available { fail("failed", tr("The online account is no longer available")) } else {
+                fail("offline", tr("The online accounts service is not running"))
+            }
+            continue
+        }
+        destination.handle(request)
+    }
+    0
+}
+
+fn main(args [String]) i32 {
+    i18n.SetLocale("singularity-backups", i18n.ProgramLocaleDirectory())
+    sit.SetProgramName("singularity-backups-cloud")
+    if len(args) >= 2 && args[1] == "targets" return engine.RunWork(listTargets)
+    if len(args) >= 3 && args[1] == "serve" {
+        const account = strings.Copy(args[2])
+        return engine.RunWork(fn() i32 capture($account) { serve(account) })
+    }
+    values.PrintError("usage: " + args[0] + " targets | serve ACCOUNT\n")
+    2
+}

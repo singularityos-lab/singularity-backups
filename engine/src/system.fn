@@ -1,0 +1,126 @@
+package backups.engine
+
+import sinty.cells
+import sinty.fibers
+import sinty.values
+import sit
+import sit.gio
+import std.fs
+import std.process
+import std.text as strings
+
+/// The folder the programs of Backups are installed under, such as /usr.
+fn ProgramPrefix() String {
+    const running = process.Executable() else { return "/usr" }
+    values.DirectoryName(values.DirectoryName(running))
+}
+
+/// The folder with the installed data.
+fn DataFolder() String { joined(ProgramPrefix(), "share") }
+
+/// The folder with the configuration of the system.
+fn SystemConfigFolder() String {
+    const prefix = ProgramPrefix()
+    if prefix == "/usr" return "/etc"
+    joined(prefix, "etc")
+}
+
+/// The program that restores the system configuration with the rights of the administrator.
+fn HelperProgram() String { joined3(ProgramPrefix(), "libexec", "singularity-backups-system-helper") }
+
+/// The name of the backups this account makes on this computer.
+fn OwnRepository() String { values.UserName() + "@" + gio.GetHostName() }
+
+/// Makes a folder only the person can open, and the ones above it. Tells whether it is there.
+fn MakePrivateFolders(path String) bool { makeFolders(path, 448) == 0 }
+
+/// Reads the free and the whole space of the disk that holds a path.
+fn SpaceOn(path String, &available u64, &capacity u64) bool { diskSpace(path, &available, &capacity) }
+
+/// Follows every link of a path, nothing when it leads nowhere.
+fn RealPath(path String) Option<String> {
+    const found = fs.Canonicalize(path) else { return .None }
+    .Some(found)
+}
+
+/// Adds up the files of a folder that are not left out. Tells whether it saw them all before the deadline, in
+/// microseconds of the monotonic clock.
+fn EstimateFolder(folder String, relative String, exclusions Exclusions, deadline i64, &bytes u64, &files u64) bool {
+    estimate(folder, relative, exclusions, deadline, newBreather(), &bytes, &files)
+}
+
+fn estimate(folder String, relative String, exclusions Exclusions, deadline i64, breath breather, &bytes u64, &files u64) bool {
+    for name in folderNames(folder).Items() {
+        if values.MonotonicMicros() > deadline return false
+        breath.Breathe()
+        const child = childOf(relative, name)
+        if exclusions.Excluded(child) continue
+        const full = joined(folder, name)
+        const info = quietInfo(full) else { continue }
+        if info.Kind == pathKind.Folder {
+            if !estimate(full, child, exclusions, deadline, breath, &bytes, &files) return false
+            continue
+        }
+        if info.Kind != pathKind.File continue
+        bytes += info.Size
+        files += 1
+    }
+    true
+}
+
+/// Runs work that pauses, such as waiting for a program, in a program without a loop of its own, and returns its status.
+fn RunWork($work fn() i32) i32 {
+    const result = cells.NewCell<Option<i32>>(.None)
+    const given = result.Clone()
+    fibers.Start(
+        fn() void capture($work, $given) {
+            const status = work()
+            given.Edit(fn(&value Option<i32>) void capture(status) { value = .Some(status) })
+        }
+    )
+    while cells.Read(result, fn(value Option<i32>) bool { value.IsNone() }) { discard sit.Iterate(true) }
+    cells.Read(result, fn(value Option<i32>) i32 { value else { 1 } })
+}
+
+fn copyFault(path String, code i32) values.Fault { values.NewFault("GLib.IOError.FAILED", path + ": " + errorText(code)) }
+
+fn permissions(info pathInfo) u32 { info.Mode % 4096 }
+
+/// Copies a folder of configuration over another; each file and link takes its place in one step.
+fn CopyConfiguration(source String, target String) Result<void, values.Fault> {
+    var code i32 = 0
+    const info = linkInfo(source, &code) else { return .Err(copyFault(source, code)) }
+    if info.Kind == pathKind.Folder return copyConfigurationFolder(source, target, permissions(info))
+    const pending = target + ".restoring"
+    if info.Kind == pathKind.Link {
+        const link = readLink(source, &code)
+        if code != 0 return .Err(copyFault(source, code))
+        removeFile(pending)
+        code = makeSymlink(link, pending)
+        if code == 0 { code = moveFile(pending, target) }
+        if code != 0 return .Err(copyFault(target, code))
+        return .Ok
+    }
+    if info.Kind != pathKind.File return .Ok
+    const data = values.ReadFile(source) else fault { return .Err(fault) }
+    const written = values.WriteFile(pending, data) else fault { return .Err(fault) }
+    discard written
+    setMode(pending, permissions(info))
+    code = moveFile(pending, target)
+    if code == 0 return .Ok
+    removeFile(pending)
+    .Err(copyFault(target, code))
+}
+
+fn copyConfigurationFolder(source String, target String, mode u32) Result<void, values.Fault> {
+    const made = makeFolder(target, mode)
+    if made != 0 && made != alreadyExists() return .Err(copyFault(target, made))
+    var code i32 = 0
+    const names = listNames(source, false, &code)
+    if code != 0 return .Err(copyFault(source, code))
+    for name in names.Items() {
+        CopyConfiguration(joined(source, name), joined(target, name)) else fault { return .Err(fault) }
+    }
+    setMode(target, mode)
+    .Ok
+}

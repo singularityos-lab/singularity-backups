@@ -1,0 +1,258 @@
+package backups.engine
+
+import sinty.cells
+import sinty.platform
+import sinty.streams
+import sinty.values
+import std.text as strings
+
+struct remoteFixture {
+    home String
+    remote String
+    cache String
+    store RemoteStore
+    plan BackupPlan
+
+    fn open(self, passphrase Option<String>) RemoteBackend {
+        const b = self.make(passphrase)
+        done(b.Open(place()))
+        b
+    }
+
+    fn make(self, passphrase Option<String>) RemoteBackend {
+        const b = NewRemoteBackend(self.store, self.cache, passphrase)
+        b.SetRetryDelayMs(10)
+        b
+    }
+
+    fn roots(self) cells.List<SourceRoot> { rootsOf(self.plan, self.cache, .None) }
+
+    fn backup(self, b RemoteBackend) SnapshotInfo { b.CreateSnapshot(self.plan, self.roots(), never(), quiet()) else fault { panic(fault.Message) } }
+
+    fn objectsDir(self) String { joined3(self.remote, place(), "objects") }
+
+    fn countObjects(self) i32 { folderNames(self.objectsDir()).Size() }
+}
+
+fn place() String { "Singularity Backups/test@host" }
+
+fn newRemoteFixture() remoteFixture {
+    discard platform.SetEnvironment("XDG_CACHE_HOME", joined(base(), "cache"), true)
+    const home = makeDir("rhome")
+    const remote = makeDir("remote")
+    putFile(home + "/Documents/report.txt", "first draft")
+    putFile(home + "/Documents/copy.txt", "first draft")
+    putFile(home + "/Pictures/cat.txt", "meow")
+    putFile(home + "/empty.txt", "")
+    const big = values.NewOctets(3145745)
+    for at in range(0, big.Size(), 1) { big.Set(at, values.ByteOfI64(i64.From(at) * 7919)) }
+    expect(values.WriteFile(home + "/Pictures/big.raw", big).IsOk())
+    expect(makeSymlink("Documents/report.txt", home + "/latest-report") == 0)
+    remoteFixture { plan = planFor(home) store = NewFolderStore(remote).AsStore() home = home remote = remote cache = makeDir("rcache") }
+}
+
+fn containsBytes(file String, needle String) bool {
+    const data = values.ReadFile(file) else fault { panic(fault.Message) }
+    const wanted = values.OctetsOfText(needle)
+    for at in range(0, data.Size() - wanted.Size() + 1, 1) {
+        if values.CompareBytes(data, at, wanted, 0, wanted.Size()) == 0 return true
+    }
+    false
+}
+
+fn checkRoundtrip(passphrase Option<String>) void {
+    const f = newRemoteFixture()
+    const b = f.open(passphrase)
+    expect(b.Encrypted() == passphrase.IsSome())
+    const s1 = f.backup(b)
+    expect(s1.Files() > 0 && s1.AddedFiles() == 4)
+    expect(f.countObjects() == 4)
+    if passphrase.IsSome() {
+        for name in folderNames(f.objectsDir()).Items() {
+            const file = joined(f.objectsDir(), name)
+            expect(!containsBytes(file, "first draft"))
+            expect(!containsBytes(file, "meow"))
+            expect(name != sha("meow"))
+        }
+        expect(!containsBytes(joined(joined3(f.remote, place(), "snapshots"), s1.IdValue() + ".index"), "report.txt"))
+    }
+    nextSecond()
+    putFile(f.home + "/Documents/report.txt", "final version")
+    putFile(f.home + "/Documents/new.txt", "brand new")
+    removeFile(f.home + "/Pictures/cat.txt")
+    const s2 = f.backup(b)
+    expect(s2.AddedFiles() == 2)
+    expect(f.countObjects() == 6)
+    const other = NewRemoteBackend(f.store, makeDir("rcache2"), passphrase)
+    done(other.Open(place()))
+    const list = other.ListSnapshots() else fault { panic(fault.Message) }
+    expect(list.Size() == 2 && list.At(0).IdValue() == s1.IdValue())
+    const entries = other.ListDirectory(s2.IdValue(), "userdata/Documents") else fault { panic(fault.Message) }
+    expect(changeOf(entries, "report.txt") == Change.Changed)
+    expect(changeOf(entries, "new.txt") == Change.Added)
+    const pictures = other.ListDirectory(s2.IdValue(), "userdata/Pictures") else fault { panic(fault.Message) }
+    expect(changeOf(pictures, "cat.txt") == Change.Removed)
+    const target = makeDir("rrestore") + "/home"
+    done(other.Restore(s1.IdValue(), "userdata", target, false, never()))
+    expect(getFile(target + "/Documents/report.txt") == "first draft")
+    expect(getFile(target + "/Pictures/cat.txt") == "meow")
+    expect(getFile(target + "/empty.txt") == "")
+    expect(shaOf(target + "/Pictures/big.raw") == shaOf(f.home + "/Pictures/big.raw"))
+    var code i32 = 0
+    expect(readLink(target + "/latest-report", &code) == "Documents/report.txt")
+    const file = other.Materialize(s2.IdValue(), "userdata/Documents/report.txt", never()) else fault { panic(fault.Message) }
+    expect(getFile(file) == "final version")
+    const v = other.Verify(s2.IdValue(), never(), NoProgressFunc()) else fault { panic(fault.Message) }
+    expect(v.Ok() && v.Checked() >= 4)
+    done(other.DeleteSnapshot(s1.IdValue()))
+    const left = other.ListSnapshots() else fault { panic(fault.Message) }
+    expect(left.Size() == 1)
+    expect(f.countObjects() == 5)
+}
+
+test "backups go to a remote store and come back" { inFiber(fn() void { checkRoundtrip(.None) }) }
+
+test "encrypted backups show nothing to the remote store" {
+    inFiber(fn() void { checkRoundtrip(.Some("correct horse battery staple")) })
+}
+
+test "an encrypted repository opens only with its passphrase" {
+    inFiber(
+        fn() void {
+            const f = newRemoteFixture()
+            discard f.backup(f.open(.Some("secret one")))
+            expect(failsWith(f.make(.Some("wrong")).Open(place()), "PASSPHRASE"))
+            expect(failsWith(f.make(.None).Open(place()), "PASSPHRASE"))
+            const all = f.open(.Some("secret one")).ListSnapshots() else fault { panic(fault.Message) }
+            expect(all.Size() == 1)
+        }
+    )
+}
+
+test "a damaged remote object is found and sent again" {
+    inFiber(
+        fn() void {
+            const f = newRemoteFixture()
+            const b = f.open(.Some("pw"))
+            const s = f.backup(b)
+            var victim = ""
+            var largest u64 = 0
+            for name in folderNames(f.objectsDir()).Items() {
+                const file = joined(f.objectsDir(), name)
+                const size = infoOf(file).Size
+                if size <= largest continue
+                largest = size
+                victim = file
+            }
+            const data = values.ReadFile(victim) else fault { panic(fault.Message) }
+            const middle = data.Size() / 2
+            data.Set(middle, data.At(middle) ^ 85)
+            expect(values.WriteFile(victim, data).IsOk())
+            const v = b.Verify(s.IdValue(), never(), NoProgressFunc()) else fault { panic(fault.Message) }
+            expect(!v.Ok() && v.Damaged().Size() == 1 && v.Damaged().At(0) == "userdata/Pictures/big.raw")
+            expect(!values.FileExists(victim))
+            nextSecond()
+            const s2 = f.backup(b)
+            expect(s2.AddedFiles() == 1)
+            const again = b.Verify(s2.IdValue(), never(), NoProgressFunc()) else fault { panic(fault.Message) }
+            expect(again.Ok())
+        }
+    )
+}
+
+test "a destination plugin keeps backups and may stop answering" {
+    inFiber(
+        fn() void {
+            const f = newRemoteFixture()
+            const root = makeDir("destroot")
+            discard platform.SetEnvironment("FAKE_DEST_ROOT", root, true)
+            const store = NewExecStore(helperPath("fake-destination.py"), "box")
+            const b = NewRemoteBackend(store.AsStore(), f.cache, .Some("pw"))
+            b.SetRetryDelayMs(10)
+            done(b.Open(place()))
+            discard platform.SetEnvironment("FAKE_DEST_FAIL_AFTER", "2", true)
+            store.Close()
+            expect(codeOf(b.CreateSnapshot(f.plan, f.roots(), never(), quiet()), "UNAVAILABLE"))
+            platform.UnsetEnvironment("FAKE_DEST_FAIL_AFTER")
+            store.Close()
+            const none = b.ListSnapshots() else fault { panic(fault.Message) }
+            expect(none.Size() == 0)
+            const s = f.backup(b)
+            expect(s.AddedFiles() == 2)
+            const space = store.Space() else fault { panic(fault.Message) }
+            expect(space.Total == 1073741824 && space.Used > 0)
+            const stats = b.Stats() else fault { panic(fault.Message) }
+            expect(stats.Encrypted() && stats.Capacity() == 1073741824)
+            putFile(root + "/.offline", "")
+            match b.ListSnapshots() {
+                Ok(_): panic("the store is offline")
+                Err(fault): expect(IsBackupError(fault, "UNAVAILABLE"))
+            }
+            removeFile(root + "/.offline")
+            const target = makeDir("xrestore") + "/out"
+            done(b.Restore(s.IdValue(), "userdata/Pictures", target, false, never()))
+            expect(shaOf(target + "/big.raw") == shaOf(f.home + "/Pictures/big.raw"))
+            store.Close()
+        }
+    )
+}
+
+test "plugins are found in the data folders" {
+    const data = makeDir("xdgdata")
+    const old = values.EnvironmentText("XDG_DATA_HOME")
+    discard platform.SetEnvironment("XDG_DATA_HOME", data, true)
+    const sources = data + "/singularity/backups/sources"
+    const places = data + "/singularity/backups/destinations"
+    putFile(sources + "/notes.backup-source", "[Backup Source]\nName=Notes\nDescription=Test notes\nIcon=text-x-generic\nExec=./notes.sh\n")
+    putProgram(sources + "/notes.sh", "#!/bin/sh\necho '{\"available\": true}'\n")
+    putFile(sources + "/broken.backup-source", "[Backup Source]\nName=Broken\n")
+    putFile(sources + "/future.backup-source", "[Backup Source]\nName=Future\nExec=/bin/true\nProtocol=9\n")
+    putFile(places + "/box.backup-destination", "[Backup Destination]\nName=Box\nExec=/bin/true\n")
+    putFile(sources + "/missing.backup-source", "[Backup Source]\nName=Missing\nExec=/nonexistent/plugin\n")
+    const notes = PluginRegistryFind(PluginKind.Source, "notes")
+    const missing = PluginRegistryFind(PluginKind.Source, "missing")
+    expect(PluginRegistryFind(PluginKind.Source, "broken").IsNull())
+    expect(PluginRegistryFind(PluginKind.Source, "future").IsNull())
+    expect(!notes.IsNull() && notes.UserInstalled() && notes.Exec() == sources + "/notes.sh" && notes.Runnable())
+    expect(!missing.IsNull() && !missing.Runnable())
+    expect(!PluginRegistryFind(PluginKind.Destination, "box").IsNull())
+    expect(!ProvidersFind("notes").IsNull())
+    match old {
+        Some(value): { discard platform.SetEnvironment("XDG_DATA_HOME", value, true) }
+        None: { platform.UnsetEnvironment("XDG_DATA_HOME") }
+    }
+}
+
+test "a source plugin backs up its folders and restores them" {
+    inFiber(
+        fn() void {
+            const f = newFixture("auto")
+            const payload = f.home + "/fake-source"
+            putFile(payload + "/app-one/settings.ini", "[a]\nb=1\n")
+            putFile(payload + "/app-one/debug.log", "noise")
+            putFile(payload + "/app-two/state.json", "{}")
+            discard platform.SetEnvironment("FAKE_SOURCE_DATA", payload, true)
+            const p = NewPluginProvider(NewPluginManifest(PluginKind.Source, "fake", "Fake", helperPath("fake-source.sh")))
+            PluginProviderForgetChecks()
+            expect(p.Available(f.plan))
+            const roots = cells.Handles<SourceRoot>()
+            const root = p.Prepare(f.plan, makeDir("pstaging")) else fault { panic(fault.Message) }
+            roots.Add(root)
+            roots.AddAll(p.DataRoots())
+            expect(p.HomeExclusions().Size() == 1 && p.Warnings().Size() == 1)
+            const s = f.backend.CreateSnapshot(f.plan, roots, never(), quiet()) else fault { panic(fault.Message) }
+            expect(!f.lookup(s, "fake/list.txt").IsNull())
+            expect(!f.lookup(s, "fake/data/app-one/settings.ini").IsNull())
+            expect(f.lookup(s, "fake/data/app-one/debug.log").IsNull())
+            removeFile(payload + "/app-one/settings.ini")
+            putFile(payload + "/app-two/state.json", "{\"changed\": true}")
+            done(p.RestoreAll(f.backend.AsBackend(), s.IdValue(), f.plan, never()))
+            expect(getFile(payload + "/app-one/settings.ini") == "[a]\nb=1\n")
+            expect(getFile(payload + "/app-two/state.json") == "{}")
+            expect(getFile(payload + ".restored-list") == "app-one\napp-two\n")
+            discard platform.SetEnvironment("FAKE_SOURCE_DATA", "/nonexistent", true)
+            PluginProviderForgetChecks()
+            expect(!p.Available(f.plan) && p.UnavailableReason() == "Nothing to back up")
+        }
+    )
+}

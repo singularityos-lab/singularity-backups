@@ -1,0 +1,854 @@
+package backups.engine
+
+import sinty.appcore
+import sinty.cells
+import sinty.fibers
+import sinty.platform
+import sinty.streams
+import sinty.values
+import sit.gio as gio
+import std.format
+import std.text as strings
+
+test "exclusions match names, paths and fixed places" {
+    const ex = NewExclusions(listOf([".cache", "*.tmp", ".var/app/*/cache", "/Videos/Raw", "node_modules/"]))
+    expect(ex.Excluded(".cache"))
+    expect(ex.Excluded("code/.cache"))
+    expect(ex.Excluded("a/b/file.tmp"))
+    expect(ex.Excluded(".var/app/org.x.App/cache"))
+    expect(!ex.Excluded(".var/app/org.x.App/data"))
+    expect(ex.Excluded("Videos/Raw"))
+    expect(!ex.Excluded("Old/Videos/Raw"))
+    expect(ex.Excluded("proj/node_modules"))
+    expect(!ex.Excluded("Documents/report.txt"))
+    expect(ex.Patterns().Contains("/Videos/Raw"))
+}
+
+test "the first backup holds the files as they are" {
+    inFiber(
+        fn() void {
+            const f = newFixture("auto")
+            const s = f.backupAs("first")
+            expect(s.Files() > 0)
+            expect(getFile(f.tree(s, "Documents/report.txt")) == "first draft")
+            expect(!values.FileExists(f.tree(s, ".cache")))
+            expect(!values.FileExists(f.tree(s, "Downloads/big.part")))
+            expect(isLink(f.tree(s, "latest-report")))
+            expect(infoOf(f.tree(s, "Documents/report.txt")).Mode & 146 == 0)
+            const list = f.snapshots()
+            expect(list.Size() == 1)
+            expect(list.At(0).Label() == "first")
+            const e = f.lookup(s, "userdata/Documents/report.txt")
+            expect(!e.IsNull())
+            expect(e.Digest() == sha("first draft"))
+            expect(e.Mode() == 420)
+            const root = f.list(s, "userdata")
+            expect(!findEntry(root, "Documents").IsNull())
+            expect(changeOf(root, "Documents") == Change.None)
+            expect(isLink(joined(f.repo, "latest")))
+        }
+    )
+}
+
+test "the next backups link what did not change" {
+    inFiber(
+        fn() void {
+            const f = newFixture("auto")
+            const a = f.backup()
+            nextSecond()
+            const b = f.backup()
+            expect(a.IdValue() != b.IdValue())
+            expect(b.AddedBytes() == 0)
+            expect(infoOf(f.tree(a, "Documents/report.txt")).Inode == infoOf(f.tree(b, "Documents/report.txt")).Inode)
+            nextSecond()
+            putFile(f.home + "/Documents/report.txt", "second draft, longer")
+            putFile(f.home + "/Documents/new.txt", "brand new")
+            removeFile(f.home + "/Pictures/cat.txt")
+            const c = f.backup()
+            expect(c.AddedFiles() == 2)
+            expect(infoOf(f.tree(b, "Documents/report.txt")).Inode != infoOf(f.tree(c, "Documents/report.txt")).Inode)
+            expect(infoOf(f.tree(b, "Documents/notes.md")).Inode == infoOf(f.tree(c, "Documents/notes.md")).Inode)
+            expect(getFile(f.tree(b, "Documents/report.txt")) == "first draft")
+            expect(getFile(f.tree(c, "Documents/report.txt")) == "second draft, longer")
+            const docs = f.list(c, "userdata/Documents")
+            expect(changeOf(docs, "report.txt") == Change.Changed)
+            expect(changeOf(docs, "new.txt") == Change.Added)
+            expect(changeOf(docs, "notes.md") == Change.None)
+            const gone = findEntry(f.list(c, "userdata/Pictures"), "cat.txt")
+            expect(!gone.IsNull() && gone.Change() == Change.Removed && gone.Origin() == b.IdValue())
+            const root = f.list(c, "userdata")
+            expect(changeOf(root, "Documents") == Change.Contains)
+            expect(changeOf(root, "Pictures") == Change.Contains)
+        }
+    )
+}
+
+test "equal files are kept once" {
+    inFiber(
+        fn() void {
+            const f = newFixture("auto")
+            putFile(f.home + "/a/copy1.bin", "same content here")
+            putFile(f.home + "/b/copy2.bin", "same content here")
+            const s = f.backup()
+            expect(infoOf(f.tree(s, "a/copy1.bin")).Inode == infoOf(f.tree(s, "b/copy2.bin")).Inode)
+            nextSecond()
+            expect(moveFile(f.home + "/a/copy1.bin", f.home + "/a/moved.bin") == 0)
+            const t = f.backup()
+            expect(infoOf(f.tree(t, "a/moved.bin")).Inode == infoOf(f.tree(s, "a/copy1.bin")).Inode)
+        }
+    )
+}
+
+fn restored(r Restorer, s SnapshotInfo, paths cells.List<String>, target String, policy ConflictPolicy) cells.List<String> {
+    r.Restore(s.IdValue(), paths, target, policy, never()) else fault { panic(fault.Message) }
+}
+
+test "restored files respect the ones that are there" {
+    inFiber(
+        fn() void {
+            const f = newFixture("auto")
+            const s = f.backup()
+            discard platform.SetEnvironment("XDG_DATA_HOME", makeDir("xdg"), true)
+            const r = NewRestorer(f.backend.AsBackend(), f.home)
+            const report = listOf(["Documents/report.txt"])
+            putFile(f.home + "/Documents/report.txt", "overwritten by mistake")
+            expect(r.Conflicts(listOf(["Documents/report.txt", "Documents/missing.txt"]), "").Size() == 1)
+            const both = restored(r, s, report, "", ConflictPolicy.KeepBoth)
+            expect(both.Size() == 1)
+            expect(both.At(0) == f.home + "/Documents/report (restored).txt")
+            expect(getFile(both.At(0)) == "first draft")
+            expect(getFile(f.home + "/Documents/report.txt") == "overwritten by mistake")
+            expect(infoOf(both.At(0)).Mode == 420)
+            expect(restored(r, s, report, "", ConflictPolicy.Skip).Size() == 0)
+            expect(restored(r, s, report, "", ConflictPolicy.Replace).Size() == 1)
+            expect(getFile(f.home + "/Documents/report.txt") == "first draft")
+            const elsewhere = makeDir("elsewhere")
+            discard restored(r, s, listOf(["Documents"]), elsewhere, ConflictPolicy.KeepBoth)
+            expect(getFile(elsewhere + "/Documents/notes.md") == "# notes")
+            expect(getFile(elsewhere + "/Documents/report.txt") == "first draft")
+            LocalBackendRemoveTree(f.home + "/Pictures")
+            discard restored(r, s, listOf(["Pictures"]), "", ConflictPolicy.KeepBoth)
+            expect(getFile(f.home + "/Pictures/cat.txt") == "meow")
+            putFile(f.home + "/Documents/notes.md", "changed")
+            done(f.backend.Restore(s.IdValue(), "userdata", f.home, true, never()))
+            expect(getFile(f.home + "/Documents/notes.md") == "# notes")
+            platform.UnsetEnvironment("XDG_DATA_HOME")
+        }
+    )
+}
+
+test "a check finds damaged and missing files and the next backup heals them" {
+    inFiber(
+        fn() void {
+            const f = newFixture("auto")
+            const s = f.backup()
+            expect(f.verify(s).Ok())
+            const file = f.tree(s, "Documents/notes.md")
+            setMode(file, 420)
+            putFile(file, "tampered")
+            const first = f.verify(s)
+            expect(!first.Ok())
+            expect(first.Damaged().Size() == 1 && first.Damaged().At(0) == "userdata/Documents/notes.md")
+            removeFile(f.tree(s, "Pictures/cat.txt"))
+            expect(f.verify(s).Missing().Size() == 1)
+            nextSecond()
+            const healed = f.backup()
+            expect(getFile(f.tree(healed, "Documents/notes.md")) == "# notes")
+            expect(infoOf(f.tree(healed, "Documents/notes.md")).Inode != infoOf(file).Inode)
+            expect(getFile(f.tree(healed, "Pictures/cat.txt")) == "meow")
+            expect(f.verify(healed).Ok())
+        }
+    )
+}
+
+test "old backups are removed by number" {
+    inFiber(
+        fn() void {
+            const f = newFixture("auto")
+            for at in range(0, 4, 1) {
+                putFile(f.home + "/counter.txt", "value " + format.I32(at))
+                discard f.backup()
+                nextSecond()
+            }
+            expect(f.snapshots().Size() == 4)
+            done(f.backend.Prune(2))
+            const left = f.snapshots()
+            expect(left.Size() == 2)
+            expect(getFile(f.tree(left.At(1), "counter.txt")) == "value 3")
+            f.plan.SetKeepLast(1)
+            putFile(f.home + "/counter.txt", "value 4")
+            discard f.backup()
+            expect(f.snapshots().Size() == 1)
+            const stats = f.backend.Stats() else fault { panic(fault.Message) }
+            expect(stats.Used() > 0)
+            expect(stats.Free() > 0)
+            expect(stats.Links())
+        }
+    )
+}
+
+fn codeOf(result Result<SnapshotInfo, values.Fault>, code String) bool {
+    match result {
+        Ok(_): false
+        Err(fault): IsBackupError(fault, code)
+    }
+}
+
+test "a cancelled backup leaves nothing" {
+    inFiber(
+        fn() void {
+            const f = newFixture("auto")
+            const stop = streams.NewCancellable()
+            stop.Cancel()
+            expect(codeOf(f.backend.CreateSnapshot(f.plan, f.roots(), stop, quiet()), "CANCELLED"))
+            expect(f.snapshots().Size() == 0)
+        }
+    )
+}
+
+test "a repository inside the home folder leaves itself out" {
+    inFiber(
+        fn() void {
+            const f = newFixture("auto")
+            const repo = f.home + "/Backups"
+            const b = NewLocalBackend()
+            done(b.Open(repo))
+            const s = b.CreateSnapshot(f.plan, rootsOf(f.plan, repo, .Some(strings.Copy(repo))), never(), quiet()) else fault { panic(fault.Message) }
+            const inside = b.Lookup(s.IdValue(), "userdata/Backups") else fault { panic(fault.Message) }
+            const report = b.Lookup(s.IdValue(), "userdata/Documents/report.txt") else fault { panic(fault.Message) }
+            expect(inside.IsNull())
+            expect(!report.IsNull())
+        }
+    )
+}
+
+test "the schedule finds the next run" {
+    const now i64 = 1000000
+    expect(ScheduleNextRun(Frequency.Hourly, 0, 0, now) == now)
+    expect(ScheduleNextRun(Frequency.Hourly, now - 600, 0, now) == now - 600 + 3600)
+    expect(ScheduleNextRun(Frequency.Daily, now - 90000, 0, now) == now)
+    expect(ScheduleNextRun(Frequency.Weekly, now, 0, now) == now + 604800)
+    expect(ScheduleNextRun(Frequency.Manual, now, 0, now) == 0)
+    expect(ScheduleNextRun(Frequency.Hourly, now - 7200, now - 60, now) == now - 60 + ScheduleRetryDelay())
+    expect(FrequencyParse("weekly") == Frequency.Weekly)
+    expect(ParseSnapshotId("20260928T120000Z") == platform.DateTimeUtc(2026, 9, 28, 12, 0, 0.0).ToUnix())
+}
+
+test "the system configuration is read from more files" {
+    const dir = makeDir("conf")
+    putFile(dir + "/a.conf", "[Backups]\nBackend=exec:/usr/libexec/restic-adapter\nProviders=userdata;\n")
+    putFile(dir + "/b.conf", "[Backups]\nRepositoryName=Copies\n")
+    const c = SystemConfigLoad(listOf([dir + "/a.conf", dir + "/missing.conf", dir + "/b.conf"]))
+    expect(c.Backend() == "exec:/usr/libexec/restic-adapter")
+    expect(c.Offers("userdata") && !c.Offers("flatpak"))
+    expect(c.RepositoryName() == "Copies")
+    const d = SystemConfigLoad(cells.Texts())
+    expect(d.Backend() == "local" && d.Offers("abroot"))
+    expect(BackendRegistryCreate("nonexistent").IsErr())
+    const local = BackendRegistryCreate("local") else fault { panic(fault.Message) }
+    const exec = BackendRegistryCreate("exec:/bin/true") else fault { panic(fault.Message) }
+    expect(local.IsLocalBackend())
+    expect(exec.IsExecBackend())
+}
+
+fn flatpakScript(log String) String {
+    "#!/bin/sh\necho \"$@\" >> '" + log + "'\ncase \"$1\" in\nlist) printf 'org.example.App\\tflathub\\tstable\\tuser\\n';;\ninfo) exit 1;;\nesac\nexit 0\n"
+}
+
+test "the installed apps are listed and installed again" {
+    const apps = FlatpakProviderParseList("org.gnome.Maps\tflathub\tstable\tsystem\norg.x.Tool\tflathub\tbeta\tuser\n\nbroken\n")
+    expect(apps.Size() == 2)
+    expect(apps.At(0).Installation() == "system" && apps.At(1).Branch() == "beta")
+    const back = FlatpakProviderFromJson(FlatpakProviderToJson(apps)) else fault { panic(fault.Message) }
+    expect(back.Size() == 2 && back.At(1).AppId() == "org.x.Tool")
+    inFiber(
+        fn() void {
+            const bin = makeDir("bin")
+            const log = bin + "/calls.log"
+            putProgram(bin + "/flatpak", flatpakScript(log))
+            const old = cells.OrEmpty(values.EnvironmentText("PATH"))
+            discard platform.SetEnvironment("PATH", bin + ":" + old, true)
+            const f = newFixture("auto")
+            const p = NewFlatpakProvider()
+            expect(p.Available(f.plan))
+            const roots = f.roots()
+            const root = p.Prepare(f.plan, makeDir("staging"), .None) else fault { panic(fault.Message) }
+            roots.Add(root)
+            const s = f.backend.CreateSnapshot(f.plan, roots, never(), quiet()) else fault { panic(fault.Message) }
+            expect(!f.lookup(s, "flatpak/apps.json").IsNull())
+            done(p.RestoreAll(f.backend.AsBackend(), s.IdValue(), f.plan, never()))
+            expect(contains(getFile(log), "install --user --noninteractive -y flathub org.example.App//stable"))
+            discard platform.SetEnvironment("PATH", old, true)
+        }
+    )
+}
+
+test "the system configuration of ABRoot is offered only where it works" {
+    inFiber(
+        fn() void {
+            const plan = NewBackupPlan()
+            const sys = makeDir("sysroot")
+            const bin = makeDir("abroot-bin")
+            plan.SetSystemRoot(sys)
+            plan.SetAbrootCommand(bin + "/abroot")
+            const p = NewABRootProvider()
+            putProgram(bin + "/abroot", "#!/bin/sh\n[ \"$1 $2\" = \"status --json\" ] && echo '{}' && exit 0\nexit 1\n")
+            expect(!p.Available(plan))
+            discard makeFolders(sys + "/etc/abroot", 493)
+            expect(!p.Available(plan))
+            putFile(sys + "/etc/abroot/abroot.json", "{\"packages\": [\"htop\"]}")
+            putFile(sys + "/etc/abroot/extra/packages.add", "htop\n")
+            plan.SetAbrootCommand(bin + "/missing-abroot")
+            expect(!p.Available(plan))
+            putProgram(bin + "/broken-abroot", "#!/bin/sh\necho 'not an ABRoot system' >&2\nexit 1\n")
+            plan.SetAbrootCommand(bin + "/broken-abroot")
+            expect(!p.Available(plan))
+            plan.SetAbrootCommand(bin + "/abroot")
+            expect(p.Available(plan))
+            const helper = values.EnvironmentText("TEST_SYSTEM_HELPER") else { return }
+            const f = newFixture("auto")
+            plan.SetSourceHome(f.home)
+            plan.SetSystemHelper(helper)
+            const roots = cells.Handles<SourceRoot>()
+            const root = p.Prepare(plan, f.repo, .None) else fault { panic(fault.Message) }
+            roots.Add(root)
+            const s = f.backend.CreateSnapshot(plan, roots, never(), quiet()) else fault { panic(fault.Message) }
+            expect(!f.lookup(s, "abroot/extra/packages.add").IsNull())
+            putFile(sys + "/etc/abroot/abroot.json", "{\"packages\": []}")
+            removeFile(sys + "/etc/abroot/extra/packages.add")
+            done(p.RestoreAll(f.backend.AsBackend(), s.IdValue(), plan, never()))
+            expect(getFile(sys + "/etc/abroot/abroot.json") == "{\"packages\": [\"htop\"]}")
+            expect(getFile(sys + "/etc/abroot/extra/packages.add") == "htop\n")
+            expect(programStatus(listOf([helper, "restore-abroot", sys + "/etc"])) != 0)
+        }
+    )
+}
+
+test "an engine in another program makes and restores backups" {
+    inFiber(
+        fn() void {
+            const f = newFixture("auto")
+            const repo = makeDir("execrepo")
+            const b = BackendRegistryCreate("exec:" + helperPath("fake-adapter.py")) else fault { panic(fault.Message) }
+            done(b.Open(repo))
+            const roots = rootsOf(f.plan, repo, .Some(strings.Copy(repo)))
+            const progressed = values.NewFlagVar(false)
+            const seen = progressed.Clone()
+            const watch = NewProgressFunc(
+                fn(share f64, phase String, item String) void capture($seen) {
+                    discard share
+                    discard phase
+                    discard item
+                    seen.Set(true)
+                }
+            )
+            const s1 = b.CreateSnapshot(f.plan, roots, never(), watch) else fault { panic(fault.Message) }
+            expect(progressed.Get())
+            nextSecond()
+            putFile(f.home + "/Documents/report.txt", "changed through adapter")
+            const s2 = b.CreateSnapshot(f.plan, roots, never(), quiet()) else fault { panic(fault.Message) }
+            const all = b.ListSnapshots() else fault { panic(fault.Message) }
+            expect(all.Size() == 2 && all.At(0).IdValue() == s1.IdValue() && all.At(1).IdValue() == s2.IdValue())
+            const docs = b.ListDirectory(s2.IdValue(), "userdata/Documents") else fault { panic(fault.Message) }
+            expect(changeOf(docs, "report.txt") == Change.Changed)
+            expect(changeOf(docs, "notes.md") == Change.None)
+            const junk = b.Lookup(s1.IdValue(), "userdata/.cache") else fault { panic(fault.Message) }
+            expect(junk.IsNull())
+            const file = b.Materialize(s1.IdValue(), "userdata/Documents/report.txt", never()) else fault { panic(fault.Message) }
+            expect(getFile(file) == "first draft")
+            const back = restored(NewRestorer(b, f.home), s1, listOf(["Documents/report.txt"]), "", ConflictPolicy.KeepBoth)
+            expect(getFile(back.At(0)) == "first draft")
+            const checked = b.Verify(s2.IdValue(), never(), NoProgressFunc()) else fault { panic(fault.Message) }
+            expect(checked.Ok())
+            const stats = b.Stats() else fault { panic(fault.Message) }
+            expect(stats.Used() > 0)
+            done(b.DeleteSnapshot(s1.IdValue()))
+            const left = b.ListSnapshots() else fault { panic(fault.Message) }
+            expect(left.Size() == 1)
+        }
+    )
+}
+
+fn fakeSnapshot(created i64) SnapshotInfo {
+    const s = NewSnapshotInfo()
+    s.SetCreated(created)
+    s.SetIdValue(SnapshotIdFor(platform.DateTimeFromUnixUtc(created)))
+    s
+}
+
+fn countIn(table cells.Map<String, i32>, key String) void {
+    const known = table.At(key) if table.Has(key) else 0
+    table.Set(strings.Copy(key), known + 1)
+}
+
+fn onceEach(table cells.Map<String, i32>) bool {
+    for count in table.Values().Items() {
+        if count != 1 return false
+    }
+    true
+}
+
+test "smart retention keeps one backup for each hour, day and week" {
+    const zone = platform.TimeZoneUtc()
+    const now = platform.DateTimeUtc(2026, 9, 28, 12, 30, 0.0).ToUnix()
+    const list = cells.Handles<SnapshotInfo>()
+    var t = now - 7776000
+    while t <= now {
+        list.Add(fakeSnapshot(t))
+        t = t + 900
+    }
+    const last = list.Size() - 1
+    const kept = RetentionKeepSmart(list, now, zone)
+    expect(kept.Has(list.At(last).IdValue()))
+    const hours = cells.TextMap<i32>(fn(value i32) i32 { value })
+    const days = cells.TextMap<i32>(fn(value i32) i32 { value })
+    const weeks = cells.TextMap<i32>(fn(value i32) i32 { value })
+    const survivors = cells.Handles<SnapshotInfo>()
+    for s in list.Items() {
+        if !kept.Has(s.IdValue()) continue
+        survivors.Add(s.Clone())
+        const age = now - s.Created()
+        const moment = platform.DateTimeFromUnixUtc(s.Created())
+        if age == 0 continue
+        if age < RetentionHourlySpan() {
+            countIn(hours, moment.Format("%Y%m%d%H"))
+            continue
+        }
+        if age < RetentionDailySpan() {
+            countIn(days, moment.Format("%Y%m%d"))
+            continue
+        }
+        countIn(weeks, format.I32(moment.GetWeekNumberingYear()) + "-" + format.I32(moment.GetWeekOfYear()))
+    }
+    expect(onceEach(hours) && onceEach(days) && onceEach(weeks))
+    expect(hours.Size() >= 24 && hours.Size() <= 25)
+    expect(days.Size() >= 29 && days.Size() <= 31)
+    expect(weeks.Size() >= 8 && weeks.Size() <= 10)
+    expect(kept.Size() < 80)
+    expect(RetentionDoomed(survivors, RetentionMode.Smart, 0, now, zone).Size() == 0)
+    const again = RetentionDoomed(survivors, RetentionMode.Smart, 0, now + 259200, zone)
+    expect(!again.Contains(survivors.At(survivors.Size() - 1).IdValue()))
+    expect(startsWith(cells.OrEmpty(RetentionBucketFor(now - 3456000, now, zone)), "w"))
+    expect(RetentionBucketFor(now + 60, now, zone).IsNone())
+    const single = cells.Handles<SnapshotInfo>()
+    single.Add(fakeSnapshot(now - 34560000))
+    expect(RetentionDoomed(single, RetentionMode.Smart, 0, now, zone).Size() == 0)
+    const fixed = RetentionDoomed(list, RetentionMode.KeepLast, 5, now, zone)
+    expect(fixed.Size() == list.Size() - 5)
+    expect(fixed.At(0) == list.At(0).IdValue())
+    expect(RetentionDoomed(list, RetentionMode.KeepLast, 0, now, zone).Size() == 0)
+    expect(RetentionModeParse("keep-last") == RetentionMode.KeepLast)
+    expect(RetentionModeParse("smart") == RetentionMode.Smart)
+}
+
+test "smart retention works while backups are made" {
+    inFiber(
+        fn() void {
+            const f = newFixture("auto")
+            f.plan.SetRetention(RetentionMode.Smart)
+            const ids = cells.Texts()
+            for at in range(0, 3, 1) {
+                putFile(f.home + "/counter.txt", "value " + format.I32(at))
+                ids.Add(f.backup().IdValue())
+                nextSecond()
+            }
+            const left = f.snapshots()
+            const firstHour = platform.DateTimeFromUnixLocal(ParseSnapshotId(ids.At(0))).Format("%Y%m%d%H")
+            const lastHour = platform.DateTimeFromUnixLocal(ParseSnapshotId(ids.At(2))).Format("%Y%m%d%H")
+            if firstHour == lastHour {
+                expect(left.Size() == 2)
+                expect(left.At(0).IdValue() == ids.At(0) && left.At(1).IdValue() == ids.At(2))
+            }
+            const newest = left.At(left.Size() - 1)
+            expect(newest.IdValue() == ids.At(2))
+            expect(getFile(f.tree(newest, "counter.txt")) == "value 2")
+        }
+    )
+}
+
+test "a store of objects keeps each content once" {
+    inFiber(
+        fn() void {
+            const f = newFixture("objects")
+            putFile(f.home + "/a/copy1.bin", "same content here")
+            putFile(f.home + "/b/copy2.bin", "same content here")
+            expect(contains(getFile(f.repo + "/repository.json"), "\"store\" : \"objects\""))
+            expect(f.backend.StoreMode() == "objects")
+            const s1 = f.backup()
+            expect(!values.FileExists(joined(joined3(f.repo, "snapshots", s1.IdValue()), "tree")))
+            const same = objectFile(f.repo, sha("same content here"))
+            expect(values.IsRegularFile(same))
+            const first = countObjects(f.repo)
+            expect(first == 4)
+            expect(s1.AddedFiles() == 4)
+            expect(s1.AddedBytes() == 39)
+            nextSecond()
+            const s2 = f.backup()
+            expect(s2.AddedFiles() == 0 && s2.AddedBytes() == 0)
+            expect(countObjects(f.repo) == first)
+            nextSecond()
+            putFile(f.home + "/Documents/report.txt", "second draft, longer")
+            putFile(f.home + "/c/copy3.bin", "same content here")
+            const s3 = f.backup()
+            expect(s3.AddedFiles() == 1)
+            expect(countObjects(f.repo) == first + 1)
+            const docs = f.list(s3, "userdata/Documents")
+            expect(changeOf(docs, "report.txt") == Change.Changed)
+            expect(changeOf(docs, "notes.md") == Change.None)
+            const file = f.backend.Materialize(s1.IdValue(), "userdata/Documents/report.txt", never()) else fault { panic(fault.Message) }
+            expect(getFile(file) == "first draft")
+            const target = makeDir("objects-restore") + "/home"
+            done(f.backend.Restore(s1.IdValue(), "userdata", target, false, never()))
+            expect(getFile(target + "/Documents/report.txt") == "first draft")
+            expect(getFile(target + "/b/copy2.bin") == "same content here")
+            var code i32 = 0
+            expect(readLink(target + "/latest-report", &code) == "Documents/report.txt")
+            expect(infoOf(target + "/Documents/notes.md").Mode == 420)
+            expect(f.verify(s3).Ok())
+            const notes = objectFile(f.repo, sha("# notes"))
+            setMode(notes, 420)
+            putFile(notes, "tampered")
+            const r = f.verify(s3)
+            expect(!r.Ok() && r.Damaged().Size() == 1 && r.Damaged().At(0) == "userdata/Documents/notes.md")
+            nextSecond()
+            const healed = f.backup()
+            expect(healed.AddedFiles() == 1)
+            expect(f.verify(healed).Ok())
+            const oldDraft = objectFile(f.repo, sha("first draft"))
+            expect(values.FileExists(oldDraft))
+            done(f.backend.DeleteSnapshot(s1.IdValue()))
+            done(f.backend.DeleteSnapshot(s2.IdValue()))
+            expect(!values.FileExists(oldDraft))
+            expect(values.FileExists(same))
+            const stats = f.backend.Stats() else fault { panic(fault.Message) }
+            expect(stats.Links())
+            expect(stats.Store() == "objects")
+            const reopened = NewLocalBackend()
+            done(reopened.Open(f.repo))
+            expect(reopened.StoreMode() == "objects")
+            const all = reopened.ListSnapshots() else fault { panic(fault.Message) }
+            expect(all.Size() == 2)
+        }
+    )
+}
+
+fn attributeOf(path String, name String) Option<String> {
+    const room = values.NewOctets(256)
+    const length = getAttribute(path, name, room)
+    if length < 0 return .None
+    .Some(rawText(room, values.IntOfI64(length)))
+}
+
+fn aclOf(path String) String {
+    const argv = listOf(["getfacl", "--omit-header", "--absolute-names", "--numeric", strings.Copy(path)])
+    const end = RunProgram(argv, true, false, cells.TextTable(), never()) else { return "" }
+    cells.Replace(end.Output, path, "X")
+}
+
+fn setAcl(rule String, path String) bool { programStatus(listOf(["setfacl", "-m", strings.Copy(rule), strings.Copy(path)])) == 0 }
+
+fn checkXattrs(store String) void {
+    const f = newFixture(store)
+    const file = f.home + "/Documents/report.txt"
+    const dir = f.home + "/Shared"
+    putFile(dir + "/plan.txt", "plan")
+    setMode(dir, 488)
+    if !setAttribute(file, "user.origin", values.OctetsOfText("downloaded")) return
+    expect(setAttribute(dir, "user.colour", values.OctetsOfText("blue")))
+    const tools = gio.FindProgramInPath("setfacl") != ""
+    const acl = tools && setAcl("u:65534:r", file) && setAcl("d:u:65534:rx", dir) && setAcl("u:65534:rx", dir)
+    const fileAcl = aclOf(file)
+    const dirAcl = aclOf(dir)
+    const s = f.backup()
+    const target = makeDir("xattr-restore") + "/home"
+    done(f.backend.Restore(s.IdValue(), "userdata", target, false, never()))
+    expect(cells.OrEmpty(attributeOf(target + "/Documents/report.txt", "user.origin")) == "downloaded")
+    expect(cells.OrEmpty(attributeOf(target + "/Shared", "user.colour")) == "blue")
+    if acl {
+        expect(contains(fileAcl, "user:65534:r--"))
+        expect(aclOf(target + "/Documents/report.txt") == fileAcl)
+        expect(contains(dirAcl, "default:user:65534:r-x"))
+        expect(aclOf(target + "/Shared") == dirAcl)
+    }
+    const single = makeDir("xattr-single") + "/report.txt"
+    done(f.backend.Restore(s.IdValue(), "userdata/Documents/report.txt", single, false, never()))
+    expect(cells.OrEmpty(attributeOf(single, "user.origin")) == "downloaded")
+    expect(attributeOf(target + "/Documents/notes.md", "user.origin").IsNone())
+}
+
+test "extended attributes come back from a tree" { inFiber(fn() void { checkXattrs("tree") }) }
+
+test "extended attributes come back from a store of objects" { inFiber(fn() void { checkXattrs("objects") }) }
+
+test "a low battery pauses backups" {
+    expect(!BatteryPolicyShouldPause(false, false, true, 5.0, 20))
+    expect(!BatteryPolicyShouldPause(true, false, false, 5.0, 20))
+    expect(BatteryPolicyShouldPause(true, false, true, 19.0, 20))
+    expect(!BatteryPolicyShouldPause(true, false, true, 20.0, 20))
+    expect(BatteryPolicyShouldPause(true, true, true, 22.0, 20))
+    expect(!BatteryPolicyShouldPause(true, true, true, 25.0, 20))
+    expect(!BatteryPolicyShouldPause(true, true, false, 10.0, 20))
+    expect(!BatteryPolicyShouldPause(true, false, true, -1.0, 20))
+}
+
+test "a paused backup waits and can be cancelled" {
+    inFiber(
+        fn() void {
+            const f = newFixture("objects")
+            for at in range(0, 20, 1) { putFile(f.home + "/many/file" + format.I32(at) + ".txt", "content " + format.I32(at)) }
+            const gate = NewPauseGate()
+            gate.Pause()
+            f.plan.SetGate(gate)
+            const roots = f.roots()
+            const paused = values.NewFlagVar(false)
+            const files = cells.NewCell<u64>(0)
+            const seen = paused.Clone()
+            const count = files.Clone()
+            const backend = f.backend.Clone()
+            const plan = f.plan.Clone()
+            const sources = roots.Clone()
+            fibers.Start(
+                fn() void capture($seen, $count, $backend, $plan, $sources) {
+                    const watch = NewProgressFunc(
+                        fn(share f64, phase String, item String) void capture($seen) {
+                            discard share
+                            discard item
+                            if phase == "paused" { seen.Set(true) }
+                        }
+                    )
+                    const made = backend.CreateSnapshot(plan, sources, never(), watch) else fault { panic(fault.Message) }
+                    const amount = made.Files()
+                    count.Edit(fn(&value u64) void capture(amount) { value = amount })
+                }
+            )
+            fibers.Sleep(700)
+            expect(paused.Get())
+            expect(cells.Read<u64, u64>(files, fn(value u64) u64 { value }) == 0)
+            expect(f.snapshots().Size() == 0)
+            gate.Resume()
+            for _ in range(0, 100, 1) {
+                if cells.Read<u64, u64>(files, fn(value u64) u64 { value }) > 0 break
+                fibers.Sleep(100)
+            }
+            expect(cells.Read<u64, u64>(files, fn(value u64) u64 { value }) > 20)
+            const stop = streams.NewCancellable()
+            gate.Pause()
+            const trigger = stop.Clone()
+            fibers.Start(
+                fn() void capture($trigger) {
+                    fibers.Sleep(300)
+                    trigger.Cancel()
+                }
+            )
+            expect(codeOf(f.backend.CreateSnapshot(f.plan, roots, stop, quiet()), "CANCELLED"))
+        }
+    )
+}
+
+fn indexBytes(list cells.List<Entry>) values.Octets {
+    const b = appcore.NewVariantBuilder("a(ayyutxsay)")
+    for e in list.Items() {
+        const fields = appcore.NewVariants()
+        const kind = values.NewOctets(0)
+        kind.Add(e.Kind().ToChar())
+        fields.Add(VariantBytestring(e.Path()))
+        fields.Add(appcore.VariantFromBytes("y", kind))
+        fields.Add(appcore.VariantUint32(e.Mode()))
+        fields.Add(appcore.VariantUint64(e.Size()))
+        fields.Add(appcore.VariantInt64(e.MtimeNs()))
+        fields.Add(appcore.VariantString(e.Digest()))
+        fields.Add(VariantBytestring(e.Target()))
+        b.AddValue(appcore.VariantTuple(fields))
+    }
+    b.End().GetDataAsBytes()
+}
+
+fn sampleEntry(at i32) Entry {
+    const folder = at % 10 == 0
+    const top = "d" + format.I32(at / 10)
+    const path = top if folder else top + "/f" + format.I32(at)
+    const kind = EntryKind.Directory if folder else EntryKind.File
+    const digest = "" if folder else sha(path)
+    const e = NewEntryWith(path, kind, values.UintOfI32(420 + at % 3), values.UlongOfI32(at * 7), i64.From(at) * 1000000000, digest)
+    if at % 17 == 5 {
+        e.SetKind(EntryKind.Symlink)
+        e.SetTarget("../t" + format.I32(at))
+        e.SetDigest("")
+    }
+    e
+}
+
+fn sameEntry(left Entry, right Entry) bool {
+    if left.Path() != right.Path() || left.Kind() != right.Kind() || left.Mode() != right.Mode() return false
+    if left.Size() != right.Size() || left.MtimeNs() != right.MtimeNs() return false
+    left.Digest() == right.Digest() && left.Target() == right.Target()
+}
+
+fn checkIndex(dir String, count i32) void {
+    const list = cells.Handles<Entry>()
+    const memory = NewSnapshotIndex()
+    for at in range(0, count, 1) {
+        const e = sampleEntry(at)
+        list.Add(e.Clone())
+        memory.Add(e)
+    }
+    const file = joined(dir, "index-" + format.I32(count))
+    done(memory.Save(file))
+    const data = values.ReadFile(file) else fault { panic(fault.Message) }
+    expect(data.Equal(indexBytes(list)))
+    const loaded = SnapshotIndexLoad(file) else fault { panic(fault.Message) }
+    expect(loaded.Size() == count)
+    for at in range(0, count, 1) {
+        const want = list.At(at)
+        expect(sameEntry(loaded.At(at), want))
+        const got = loaded.Lookup(want.Path())
+        expect(!got.IsNull() && got.Path() == want.Path() && got.Digest() == want.Digest())
+    }
+    expect(loaded.Lookup("missing/file").IsNull())
+    if count < 40 return
+    expect(loaded.HasDir("d2"))
+    expect(!loaded.HasDir("d2/f21"))
+    expect(loaded.List("d2").Size() == 9)
+    expect(loaded.List("").Size() == count / 10)
+    expect(loaded.DigestAt(21) == list.At(21).Digest())
+}
+
+test "the index keeps the format of the serialized variants" {
+    const dir = makeDir("index")
+    for count in cells.IntsOf([0, 1, 3, 40, 2000, 6000]).Items() { checkIndex(dir, count) }
+}
+
+test "files are copied again when they have too many links" {
+    inFiber(
+        fn() void {
+            const f = newFixture("tree")
+            f.backend.SetLinkLimit(4)
+            for at in range(0, 10, 1) { putFile(f.home + "/same/copy" + format.I32(at) + ".txt", "identical content") }
+            const all = cells.Handles<SnapshotInfo>()
+            const s1 = f.backup()
+            expect(s1.AddedFiles() == 13)
+            all.Add(s1)
+            for _ in range(0, 3, 1) {
+                const next = f.backup()
+                expect(next.AddedFiles() == 0)
+                if all.Size() != 2 { expect(f.backend.LastAnchorCopies() > 0) }
+                all.Add(next)
+            }
+            for s in all.Items() {
+                for at in range(0, 10, 1) {
+                    const file = f.tree(s, "same/copy" + format.I32(at) + ".txt")
+                    expect(getFile(file) == "identical content")
+                    expect(infoOf(file).Links <= 4)
+                }
+                expect(getFile(f.tree(s, "Documents/report.txt")) == "first draft")
+                expect(f.verify(s).Ok())
+            }
+            const inodes = cells.TextSet()
+            for at in range(0, 10, 1) {
+                discard inodes.Add(format.U64(infoOf(f.tree(all.At(3), "same/copy" + format.I32(at) + ".txt")).Inode))
+            }
+            expect(inodes.Size() >= 3 && inodes.Size() < 10)
+        }
+    )
+}
+
+fn numbered(name String, at i32) String { "/many/" + name + values.PadZero(format.I32(at), 2) + ".txt" }
+
+test "unused objects are found without keeping the names in memory" {
+    inFiber(
+        fn() void {
+            const f = newFixture("objects")
+            f.backend.SetReferenceChunk(3)
+            for at in range(0, 40, 1) { putFile(f.home + numbered("kept", at), "kept " + format.I32(at)) }
+            for at in range(0, 25, 1) { putFile(f.home + numbered("gone", at), "gone " + format.I32(at)) }
+            const s1 = f.backup()
+            for at in range(0, 25, 1) { removeFile(f.home + numbered("gone", at)) }
+            putFile(f.home + "/many/fresh.txt", "fresh")
+            nextSecond()
+            const s2 = f.backup()
+            const stray = objectFile(f.repo, sha("never referenced"))
+            putFile(stray, "never referenced")
+            const before = countObjects(f.repo)
+            done(f.backend.DeleteSnapshot(s1.IdValue()))
+            expect(countObjects(f.repo) == before - 26)
+            expect(!values.FileExists(stray))
+            for at in range(0, 25, 1) { expect(!values.FileExists(objectFile(f.repo, sha("gone " + format.I32(at))))) }
+            for at in range(0, 40, 1) { expect(values.FileExists(objectFile(f.repo, sha("kept " + format.I32(at))))) }
+            expect(f.verify(s2).Ok())
+            expect(folderNames(f.repo + "/snapshots/.partial").Size() == 0)
+            const index = joined(joined3(f.repo, "snapshots", s2.IdValue()), "index")
+            const loaded = SnapshotIndexLoad(index) else fault { panic(fault.Message) }
+            const streamed = cells.Texts()
+            const held = streamed.Clone()
+            done(
+                SnapshotIndexEachDigest(
+                    index,
+                    fn(digest String) Result<void, values.Fault> capture($held) {
+                        held.Add(strings.Copy(digest))
+                        .Ok
+                    }
+                )
+            )
+            expect(streamed.Size() == loaded.Size())
+            for at in range(0, loaded.Size(), 1) { expect(streamed.At(at) == loaded.DigestAt(at)) }
+            const data = values.ReadFile(index) else fault { panic(fault.Message) }
+            data.Resize(data.Size() - 3)
+            expect(values.WriteFile(index, data).IsOk())
+            const kept = countObjects(f.repo)
+            nextSecond()
+            const s3 = f.backup()
+            done(f.backend.DeleteSnapshot(s3.IdValue()))
+            expect(countObjects(f.repo) == kept)
+        }
+    )
+}
+
+fn bigData() values.Octets {
+    const turn = values.NewOctets(1048576)
+    for at in range(0, 1048576, 1) { turn.Set(at, values.ByteOfI32(at * 31 + at / 4096)) }
+    const data = values.NewOctets(0)
+    for _ in range(0, 70, 1) { data.AddRange(turn) }
+    data
+}
+
+fn partsIn(folder String) cells.List<String> {
+    const found = cells.Texts()
+    for name in folderNames(folder).Items() {
+        if endsWith(name, ".part") { found.Add(joined(folder, name)) }
+    }
+    found
+}
+
+test "a large file goes on from where a stopped backup left it" {
+    inFiber(
+        fn() void {
+            const f = newFixture("objects")
+            const big = f.home + "/big.bin"
+            expect(values.WriteFile(big, bigData()).IsOk())
+            const expected = shaOf(big)
+            const stop = streams.NewCancellable()
+            const trigger = stop.Clone()
+            const watch = NewProgressFunc(
+                fn(share f64, phase String, item String) void capture($trigger) {
+                    discard phase
+                    discard item
+                    if share > 0.2 && !trigger.IsCancelled() { trigger.Cancel() }
+                }
+            )
+            expect(codeOf(f.backend.CreateSnapshot(f.plan, f.roots(), stop, watch), "CANCELLED"))
+            const folder = f.repo + "/objects/.resume"
+            const parts = partsIn(folder)
+            expect(parts.Size() == 1)
+            const partial = infoOf(parts.At(0)).Size
+            expect(partial > 0 && partial < 73400320)
+            const s = f.backup()
+            const stored = objectFile(f.repo, expected)
+            expect(values.IsRegularFile(stored))
+            expect(infoOf(stored).Size == 73400320 && shaOf(stored) == expected)
+            expect(s.AddedFiles() > 0)
+            expect(partsIn(folder).Size() == 0)
+            LocalBackendRemoveTree(f.home)
+            LocalBackendRemoveTree(f.repo)
+        }
+    )
+}

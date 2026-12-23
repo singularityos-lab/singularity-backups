@@ -70,20 +70,20 @@ fn newDeadline(seconds u32, cancellable streams.Cancellable) deadline {
 fn isCancelledFault(fault values.Fault) bool { fault.Matches("GLib.IOError.CANCELLED") }
 
 /// What a program that ended wrote, and its exit status, or -1 when a signal ended it.
-struct programEnd {
+struct ProgramEnd {
     Status i32
     Output String
     Errors String
 }
 
 /// Runs a program to its end; what it writes is dropped unless it is asked for.
-fn runProgram(
+fn RunProgram(
     argv cells.List<String>,
     keepOutput bool,
     keepErrors bool,
     variables cells.Map<String, String>,
     cancellable streams.Cancellable
-) Result<programEnd, values.Fault> {
+) Result<ProgramEnd, values.Fault> {
     const output = streams.StdoutPipe() if keepOutput else streams.StdoutSilence()
     const errors = streams.StderrPipe() if keepErrors else streams.StderrSilence()
     const launcher = streams.NewSubprocessLauncher(output + errors)
@@ -94,7 +94,7 @@ fn runProgram(
         return .Err(fault)
     }
     .Ok(
-        programEnd {
+        ProgramEnd {
             Status = process.ExitStatus() if process.IfExited() else -1
             Output = made.Output.Text()
             Errors = made.Errors.Text()
@@ -104,9 +104,12 @@ fn runProgram(
 
 fn never() streams.Cancellable { streams.NoCancellable() }
 
+/// The stop that never comes.
+fn Never() streams.Cancellable { never() }
+
 /// Starts a program without waiting for more than its exit status, -1 when it did not start.
 fn programStatus(argv cells.List<String>) i32 {
-    const end = runProgram(argv, false, false, cells.TextTable(), never()) else { return -1 }
+    const end = RunProgram(argv, false, false, cells.TextTable(), never()) else { return -1 }
     end.Status
 }
 

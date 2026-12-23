@@ -1,0 +1,228 @@
+package main
+
+import backups.engine as engine
+import sinty
+import sinty.appcore as appcore
+import sinty.cells
+import sinty.fibers
+import sinty.i18n
+import sinty.keychain
+import sinty.platform
+import sinty.values
+import std.text as strings
+
+fn tr(message String) String { i18n.TrIn("singularity-backups", message) }
+
+fn fill(message String, value String) String { i18n.Fill1(tr(message), value) }
+
+fn nowSeconds() i64 { platform.DateTimeNowUtc().ToUnix() }
+
+/// Starts work that nothing waits for.
+fn background($work fn() void) void { fibers.Start($work) }
+
+struct stateFileData {
+    lastSuccess i64
+    lastFailure i64
+    lastError String
+    lastSnapshot String
+}
+
+/// What the scheduler remembers between two runs.
+struct StateFile implements cells.Handle<StateFile> {
+    cell cells.Cell<stateFileData>
+
+    fn Clone(self) StateFile { StateFile { cell = self.cell.Clone() } }
+
+    fn Same(self, other StateFile) bool { self.cell.Same(other.cell) }
+
+    fn LastSuccess(self) i64 { cells.Read(self.cell, fn(data stateFileData) i64 { data.lastSuccess }) }
+
+    fn SetLastSuccess(self, value i64) void { self.cell.Edit(fn(&data stateFileData) void capture(value) { data.lastSuccess = value }) }
+
+    fn LastFailure(self) i64 { cells.Read(self.cell, fn(data stateFileData) i64 { data.lastFailure }) }
+
+    fn SetLastFailure(self, value i64) void { self.cell.Edit(fn(&data stateFileData) void capture(value) { data.lastFailure = value }) }
+
+    fn LastError(self) String { cells.Read(self.cell, fn(data stateFileData) String { strings.Copy(data.lastError) }) }
+
+    fn SetLastError(self, value String) void {
+        self.cell.Edit(fn(&data stateFileData) void capture(value) { data.lastError = strings.Copy(value) })
+    }
+
+    fn SetLastSnapshot(self, value String) void {
+        self.cell.Edit(fn(&data stateFileData) void capture(value) { data.lastSnapshot = strings.Copy(value) })
+    }
+
+    fn Save(self) void {
+        const kept = platform.NewKeyFile()
+        self.cell.With(
+            fn(data stateFileData) void capture(kept) {
+                kept.SetInt64("State", "LastSuccess", data.lastSuccess)
+                kept.SetInt64("State", "LastFailure", data.lastFailure)
+                kept.SetString("State", "LastError", data.lastError)
+                kept.SetString("State", "LastSnapshot", data.lastSnapshot)
+            }
+        )
+        const file = stateFilePath()
+        discard engine.MakePrivateFolders(values.DirectoryName(file))
+        match kept.SaveToFile(file) {
+            Ok(_): {}
+            Err(problem): values.Warn("Backups: cannot save state: " + problem.Message)
+        }
+    }
+
+    fn Reset(self) void {
+        self.cell.Edit(fn(&data stateFileData) void { data = stateFileData { lastSuccess = 0 lastFailure = 0 lastError = "" lastSnapshot = "" } })
+        self.Save()
+    }
+}
+
+fn stateFilePath() String {
+    const set = cells.OrEmpty(values.EnvironmentText("XDG_STATE_HOME"))
+    const root = if set != "" { set } else { values.JoinPath([values.HomeDirectory(), ".local/state"]) }
+    values.JoinPath([root, "singularity-backups", "state"])
+}
+
+fn readState(kept platform.KeyFile) Result<stateFileData, values.Fault> {
+    const success = kept.GetInt64("State", "LastSuccess") else fault { return .Err(fault) }
+    const failure = kept.GetInt64("State", "LastFailure") else fault { return .Err(fault) }
+    const problem = kept.GetString("State", "LastError") else fault { return .Err(fault) }
+    const snapshot = kept.GetString("State", "LastSnapshot") else fault { return .Err(fault) }
+    .Ok(stateFileData { lastSuccess = success lastFailure = failure lastError = problem lastSnapshot = snapshot })
+}
+
+fn NewStateFile() StateFile {
+    const kept = platform.NewKeyFile()
+    var data = stateFileData { lastSuccess = 0 lastFailure = 0 lastError = "" lastSnapshot = "" }
+    if kept.LoadFromFile(stateFilePath(), 0).IsOk() {
+        match readState(kept) {
+            Ok(found): { data = found }
+            Err(_): {}
+        }
+    }
+    StateFile { cell = cells.NewCell<stateFileData>($data) }
+}
+
+@threadlocal
+var sessionPassphrases cells.Map<String, String> = cells.TextTable()
+
+fn passphraseKey(uuid String) keychain.SecretKey { keychain.NewSecretKey("dev.sinty.backups.Disk", "uuid", uuid) }
+
+/// Keeps a passphrase in the keychain, and in memory until the program ends.
+fn PassphrasesStore(uuid String, passphrase String) bool {
+    sessionPassphrases.With(fn(table cells.Map<String, String>) void capture(uuid, passphrase) { table.Set(strings.Copy(uuid), strings.Copy(passphrase)) })
+    const saved = fibers.Await<Result<bool, String>>(
+        fn(given fibers.Answer<Result<bool, String>>) void capture(uuid, passphrase) {
+            const back = given.Clone()
+            keychain.SaveSecret(
+                passphraseKey(uuid),
+                tr("Backup disk passphrase"),
+                passphrase,
+                fn(result Result<void, String>) void capture($back) {
+                    match result {
+                        Ok: back.Give(.Ok(true))
+                        Err(problem): back.Give(.Err(strings.Copy(problem)))
+                    }
+                }
+            )
+        }
+    )
+    match saved {
+        Ok(_): true
+        Err(problem): {
+            values.Warn("Backups: the passphrase is kept only until you log out: " + problem)
+            false
+        }
+    }
+}
+
+fn PassphrasesLookup(uuid String) Option<String> {
+    const held = sessionPassphrases.With(fn(table cells.Map<String, String>) Option<String> capture(uuid) { table.Get(uuid) })
+    if held.IsSome() return held
+    fibers.Await<Option<String>>(
+        fn(given fibers.Answer<Option<String>>) void capture(uuid) {
+            const back = given.Clone()
+            keychain.LookupSecret(
+                passphraseKey(uuid),
+                fn(secret Option<String>) void capture($back) { back.Give(cells.CopyOption(secret)) }
+            )
+        }
+    )
+}
+
+struct notifierData {
+    bus appcore.BusLink
+    lastId u32
+}
+
+/// Shows what happened to the backups.
+struct Notifier implements cells.Handle<Notifier> {
+    cell cells.Cell<notifierData>
+
+    fn Clone(self) Notifier { Notifier { cell = self.cell.Clone() } }
+
+    fn Same(self, other Notifier) bool { self.cell.Same(other.cell) }
+
+    fn bus(self) appcore.BusLink { cells.Read(self.cell, fn(data notifierData) appcore.BusLink { data.bus.Clone() }) }
+
+    fn lastId(self) u32 { cells.Read(self.cell, fn(data notifierData) u32 { data.lastId }) }
+
+    fn Send(self, summary String, body String, urgent bool) void {
+        if self.bus().IsNull() return
+        const notifier = self.Clone()
+        const title = strings.Copy(summary)
+        const message = strings.Copy(body)
+        background(fn() void capture($notifier, $title, $message, urgent) { notifier.show(title, message, urgent) })
+    }
+
+    fn show(self, summary String, body String, urgent bool) void {
+        const hints = appcore.NewVariantDict(appcore.NoVariant())
+        hints.InsertValue("desktop-entry", appcore.VariantString("dev.sinty.backups"))
+        hints.InsertValue("urgency", appcore.VariantFromSinty(sinty.VariantByte(2 if urgent else 1)))
+        const arguments = appcore.VariantTuple(
+            appcore.VariantsOf([
+                appcore.VariantString(tr("Backups")),
+                appcore.VariantUint32(self.lastId()),
+                appcore.VariantString("dev.sinty.backups"),
+                appcore.VariantString(summary),
+                appcore.VariantString(body),
+                appcore.VariantStrv(cells.TextsOf(["default", tr("Open Backups")])),
+                hints.End(),
+                appcore.VariantInt32(-1)
+            ])
+        )
+        const sent = self.bus().Call(
+            "org.freedesktop.Notifications",
+            "/org/freedesktop/Notifications",
+            "org.freedesktop.Notifications",
+            "Notify",
+            arguments,
+            "(u)",
+            5000
+        )
+        match sent {
+            Ok(reply): {
+                const id = reply.GetChildValue(0).GetUint32()
+                self.cell.Edit(fn(&data notifierData) void capture(id) { data.lastId = id })
+            }
+            Err(_): {}
+        }
+    }
+}
+
+fn NewNotifier(bus appcore.BusLink, $opened fn() void) Notifier {
+    const made = Notifier { cell = cells.NewCell<notifierData>(notifierData { bus = bus.Clone() lastId = 0 }) }
+    if bus.IsNull() return made
+    const notifier = made.Clone()
+    discard bus.Subscribe(
+        "",
+        "org.freedesktop.Notifications",
+        "ActionInvoked",
+        "/org/freedesktop/Notifications",
+        fn(path String, iface String, member String, parameters appcore.Variant) void capture($notifier, $opened) {
+            const id = parameters.GetChildValue(0).GetUint32()
+            if id == notifier.lastId() && id != 0 { opened() }
+        }
+    )
+    made
+}

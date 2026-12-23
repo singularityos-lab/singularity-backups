@@ -44,7 +44,7 @@ struct ExecBackend implements cells.Handle<ExecBackend> {
             return .Err(Unavailable(fill("The backup engine %s is not installed", adapter)))
         }
         const argv = argumentsOf(adapter, cells.TextsOf(arguments))
-        const end = runProgram(argv, true, true, cells.TextTable(), cancellable) else fault { return .Err(fault) }
+        const end = RunProgram(argv, true, true, cells.TextTable(), cancellable) else fault { return .Err(fault) }
         if end.Status == 0 return .Ok(end.Output)
         const reason = cells.Strip(end.Errors)
         if end.Status == 2 return .Err(NotFound(reason))

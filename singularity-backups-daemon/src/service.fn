@@ -1,0 +1,1287 @@
+package main
+
+import backups.engine as engine
+import sinty.appcore as appcore
+import sinty.cells
+import sinty.fibers
+import sinty.i18n
+import sinty.jsondoc
+import sinty.platform
+import sinty.services as services
+import sinty.streams
+import sinty.values
+import sit
+import sit.gio
+import std.format
+import std.text as strings
+
+fn daemonInterface() String { "dev.sinty.backups.Daemon1" }
+
+fn daemonObject() String { "/dev/sinty/backups/Daemon" }
+
+struct serviceState {
+    state String
+    fraction f64
+    phase String
+    currentItem String
+    lastBackup i64
+    nextBackup i64
+    lastError String
+    configured bool
+    destinationName String
+}
+
+struct daemonServiceData {
+    shown serviceState
+    pending cells.List<String>
+    bus appcore.BusLink
+    settings appcore.Settings
+    sysconf engine.SystemConfig
+    dests Destinations
+    store StateFile
+    notifier Notifier
+    power PowerSource
+    helperPath String
+    backend engine.Backend
+    backendRepo String
+    job streams.Cancellable
+    timer u32
+    poll u32
+    firstSchedule bool
+    running bool
+    udisksPending bool
+    gate engine.PauseGate
+    jobManual bool
+    powerReady bool
+    keepAlive cells.Cell<fn(bool) void>
+}
+
+/// Makes the backups: when they are due, when asked, and everything the app reads or restores.
+struct DaemonService implements cells.Handle<DaemonService> {
+    cell cells.Cell<daemonServiceData>
+
+    fn Clone(self) DaemonService { DaemonService { cell = self.cell.Clone() } }
+
+    fn Same(self, other DaemonService) bool { self.cell.Same(other.cell) }
+
+    fn state(self) String { cells.Read(self.cell, fn(data daemonServiceData) String { strings.Copy(data.shown.state) }) }
+
+    fn fraction(self) f64 { cells.Read(self.cell, fn(data daemonServiceData) f64 { data.shown.fraction }) }
+
+    fn phase(self) String { cells.Read(self.cell, fn(data daemonServiceData) String { strings.Copy(data.shown.phase) }) }
+
+    fn configured(self) bool { cells.Read(self.cell, fn(data daemonServiceData) bool { data.shown.configured }) }
+
+    fn nextBackup(self) i64 { cells.Read(self.cell, fn(data daemonServiceData) i64 { data.shown.nextBackup }) }
+
+    fn destinationName(self) String { cells.Read(self.cell, fn(data daemonServiceData) String { strings.Copy(data.shown.destinationName) }) }
+
+    fn bus(self) appcore.BusLink { cells.Read(self.cell, fn(data daemonServiceData) appcore.BusLink { data.bus.Clone() }) }
+
+    fn settings(self) appcore.Settings { cells.Read(self.cell, fn(data daemonServiceData) appcore.Settings { data.settings.Clone() }) }
+
+    fn sysconf(self) engine.SystemConfig { cells.Read(self.cell, fn(data daemonServiceData) engine.SystemConfig { data.sysconf.Clone() }) }
+
+    fn dests(self) Destinations { cells.Read(self.cell, fn(data daemonServiceData) Destinations { data.dests.Clone() }) }
+
+    fn store(self) StateFile { cells.Read(self.cell, fn(data daemonServiceData) StateFile { data.store.Clone() }) }
+
+    fn notifier(self) Notifier { cells.Read(self.cell, fn(data daemonServiceData) Notifier { data.notifier.Clone() }) }
+
+    fn power(self) PowerSource { cells.Read(self.cell, fn(data daemonServiceData) PowerSource { data.power.Clone() }) }
+
+    fn backend(self) engine.Backend { cells.Read(self.cell, fn(data daemonServiceData) engine.Backend { data.backend.Clone() }) }
+
+    fn backendRepo(self) String { cells.Read(self.cell, fn(data daemonServiceData) String { strings.Copy(data.backendRepo) }) }
+
+    fn setBackend(self, backend engine.Backend, repository String) void {
+        self.cell.Edit(
+            fn(&data daemonServiceData) void capture(backend, repository) {
+                data.backend = backend.Clone()
+                data.backendRepo = strings.Copy(repository)
+            }
+        )
+    }
+
+    fn running(self) bool { cells.Read(self.cell, fn(data daemonServiceData) bool { data.running }) }
+
+    fn setRunning(self, value bool) void { self.cell.Edit(fn(&data daemonServiceData) void capture(value) { data.running = value }) }
+
+    fn gate(self) engine.PauseGate { cells.Read(self.cell, fn(data daemonServiceData) engine.PauseGate { data.gate.Clone() }) }
+
+    fn setGate(self, value engine.PauseGate) void { self.cell.Edit(fn(&data daemonServiceData) void capture(value) { data.gate = value.Clone() }) }
+
+    fn job(self) streams.Cancellable { cells.Read(self.cell, fn(data daemonServiceData) streams.Cancellable { data.job.Clone() }) }
+
+    fn setJob(self, value streams.Cancellable) void { self.cell.Edit(fn(&data daemonServiceData) void capture(value) { data.job = value.Clone() }) }
+
+    fn forgetFirst(self) void { self.cell.Edit(fn(&data daemonServiceData) void { data.firstSchedule = false }) }
+
+    fn keepAlive(self, needed bool) void {
+        const tell = cells.Read(self.cell, fn(data daemonServiceData) cells.Cell<fn(bool) void> { data.keepAlive.Clone() })
+        tell.With(fn(call fn(bool) void) void capture(needed) { call(needed) })
+    }
+
+    /// Notes that a property changed; the changes of one turn go out together.
+    fn changed(self, name String) void {
+        if self.bus().IsNull() return
+        const first = cells.Change(
+            self.cell,
+            fn(&data daemonServiceData) bool capture(name) {
+                const none = data.pending.IsEmpty()
+                if !data.pending.Contains(name) { data.pending.Add(strings.Copy(name)) }
+                none
+            }
+        )
+        if !first return
+        const serving = self.Clone()
+        discard sit.AddIdle(
+            sit.PriorityDefaultIdle(),
+            fn() bool capture($serving) {
+                serving.flushChanges()
+                false
+            }
+        )
+    }
+
+    fn flushChanges(self) void {
+        const names = cells.Change(
+            self.cell,
+            fn(&data daemonServiceData) cells.List<String> {
+                const waiting = data.pending.Clone()
+                data.pending = cells.Texts()
+                waiting
+            }
+        )
+        const dict = appcore.NewVariantDict(appcore.NoVariant())
+        for name in names.Items() { dict.InsertValue(name, self.Property(name)) }
+        self.bus().Emit(
+            daemonObject(),
+            "org.freedesktop.DBus.Properties",
+            "PropertiesChanged",
+            appcore.VariantTuple(appcore.VariantsOf([appcore.VariantString(daemonInterface()), dict.End(), appcore.VariantStrv(cells.Texts())]))
+        )
+    }
+
+    /// Returns one of the exported properties, the missing value for another name.
+    fn Property(self, name String) appcore.Variant {
+        const wanted = strings.Copy(name)
+        cells.Read(
+            self.cell,
+            fn(data daemonServiceData) appcore.Variant capture(wanted) {
+                if wanted == "State" return appcore.VariantString(data.shown.state)
+                if wanted == "Fraction" return appcore.VariantDouble(data.shown.fraction)
+                if wanted == "Phase" return appcore.VariantString(data.shown.phase)
+                if wanted == "CurrentItem" return appcore.VariantString(data.shown.currentItem)
+                if wanted == "LastBackup" return appcore.VariantInt64(data.shown.lastBackup)
+                if wanted == "NextBackup" return appcore.VariantInt64(data.shown.nextBackup)
+                if wanted == "LastError" return appcore.VariantString(data.shown.lastError)
+                if wanted == "Configured" return appcore.VariantBoolean(data.shown.configured)
+                if wanted == "DestinationName" return appcore.VariantString(data.shown.destinationName)
+                appcore.NoVariant()
+            }
+        )
+    }
+
+    fn put(self, name String, change fn(&serviceState) bool) void {
+        const differs = cells.Change(self.cell, fn(&data daemonServiceData) bool capture(change) { change(&data.shown) })
+        if differs { self.changed(name) }
+    }
+
+    fn putState(self, value String) void {
+        self.put("State", fn(&shown serviceState) bool capture(value) {
+            if shown.state == value return false
+            shown.state = strings.Copy(value)
+            true
+        })
+    }
+
+    fn putFraction(self, value f64) void {
+        self.put("Fraction", fn(&shown serviceState) bool capture(value) {
+            if shown.fraction == value return false
+            shown.fraction = value
+            true
+        })
+    }
+
+    fn putPhase(self, value String) void {
+        self.put("Phase", fn(&shown serviceState) bool capture(value) {
+            if shown.phase == value return false
+            shown.phase = strings.Copy(value)
+            true
+        })
+    }
+
+    fn putCurrentItem(self, value String) void {
+        self.put("CurrentItem", fn(&shown serviceState) bool capture(value) {
+            if shown.currentItem == value return false
+            shown.currentItem = strings.Copy(value)
+            true
+        })
+    }
+
+    fn putLastBackup(self, value i64) void {
+        self.put("LastBackup", fn(&shown serviceState) bool capture(value) {
+            if shown.lastBackup == value return false
+            shown.lastBackup = value
+            true
+        })
+    }
+
+    fn putNextBackup(self, value i64) void {
+        self.put("NextBackup", fn(&shown serviceState) bool capture(value) {
+            if shown.nextBackup == value return false
+            shown.nextBackup = value
+            true
+        })
+    }
+
+    fn putLastError(self, value String) void {
+        self.put("LastError", fn(&shown serviceState) bool capture(value) {
+            if shown.lastError == value return false
+            shown.lastError = strings.Copy(value)
+            true
+        })
+    }
+
+    fn putConfigured(self, value bool) void {
+        self.put("Configured", fn(&shown serviceState) bool capture(value) {
+            if shown.configured == value return false
+            shown.configured = value
+            true
+        })
+    }
+
+    fn putDestinationName(self, value String) void {
+        self.put("DestinationName", fn(&shown serviceState) bool capture(value) {
+            if shown.destinationName == value return false
+            shown.destinationName = strings.Copy(value)
+            true
+        })
+    }
+
+    fn emit(self, member String, arguments cells.List<appcore.Variant>) void {
+        const bus = self.bus()
+        if bus.IsNull() return
+        bus.Emit(daemonObject(), daemonInterface(), member, appcore.VariantTuple(arguments))
+    }
+
+    fn snapshotsChanged(self) void { self.emit("SnapshotsChanged", appcore.NewVariants()) }
+
+    fn text(self, key String) String { self.settings().GetString(key) }
+
+    fn refreshConfigured(self) void {
+        const kind = self.text("destination-kind")
+        self.putConfigured(self.isConfigured(kind))
+        self.putDestinationName(self.text("destination-name"))
+        if self.running() return
+        if !self.configured() {
+            self.putState("unconfigured")
+            return
+        }
+        if self.state() == "unconfigured" { self.putState("idle") }
+    }
+
+    fn isConfigured(self, kind String) bool {
+        if kind == "plugin" return self.text("destination-plugin") != "" && self.text("destination-target") != ""
+        if kind == "disk" return self.text("destination-id") != ""
+        (kind == "folder" || kind == "network" || kind == "cloud") && self.text("destination-path") != ""
+    }
+
+    fn frequency(self) engine.Frequency { engine.FrequencyParse(self.text("frequency")) }
+
+    fn dropTimer(self) void {
+        const old = cells.Change(
+            self.cell,
+            fn(&data daemonServiceData) u32 {
+                const source = data.timer
+                data.timer = 0
+                source
+            }
+        )
+        if old != 0 { discard sit.RemoveSource(old) }
+    }
+
+    fn reschedule(self) void {
+        self.dropTimer()
+        const frequency = self.frequency()
+        if !self.configured() || self.running() {
+            self.putNextBackup(0)
+            self.keepAlive(self.configured() && frequency != engine.Frequency.Manual)
+            return
+        }
+        const now = nowSeconds()
+        const store = self.store()
+        var next = engine.ScheduleNextRun(frequency, store.LastSuccess(), store.LastFailure(), now)
+        if next == 0 {
+            self.putNextBackup(0)
+            self.keepAlive(false)
+            return
+        }
+        const first = cells.Read(self.cell, fn(data daemonServiceData) bool { data.firstSchedule })
+        if first && next <= now { next = now + values.MaxLong(0, i64.From(self.settings().GetInt("start-delay"))) }
+        self.forgetFirst()
+        self.putNextBackup(next)
+        self.keepAlive(true)
+        const wait = values.MinLong(values.MaxLong(next - now, 0), 86400)
+        const serving = self.Clone()
+        const source = sit.AddTimeout(
+            sit.PriorityDefault(),
+            values.UintOfI64(wait * 1000),
+            fn() bool capture($serving) {
+                serving.cell.Edit(fn(&data daemonServiceData) void { data.timer = 0 })
+                if nowSeconds() < serving.nextBackup() {
+                    serving.reschedule()
+                    return false
+                }
+                serving.startBackup(false)
+                false
+            }
+        )
+        self.cell.Edit(fn(&data daemonServiceData) void capture(source) { data.timer = source })
+    }
+
+    fn startBackup(self, manual bool) void {
+        const serving = self.Clone()
+        background(fn() void capture($serving, manual) { serving.runBackup(manual) })
+    }
+
+    fn tryWaiting(self) void {
+        if self.running() || self.state() != "waiting" return
+        self.startBackup(false)
+    }
+
+    fn batteryLow(self, pausedNow bool) bool {
+        const settings = self.settings()
+        const power = self.power()
+        engine.BatteryPolicyShouldPause(
+            settings.GetBoolean("pause-on-battery"),
+            pausedNow,
+            power.OnBattery(),
+            power.Percent(),
+            settings.GetInt("battery-threshold")
+        )
+    }
+
+    fn onPower(self) void {
+        const gate = self.gate()
+        const manual = cells.Read(self.cell, fn(data daemonServiceData) bool { data.jobManual })
+        if self.running() && !gate.IsNull() && !manual {
+            const low = self.batteryLow(gate.IsPaused())
+            if low && !gate.IsPaused() {
+                gate.Pause()
+                self.putState("paused")
+                self.setProgress(self.fraction(), "battery", "")
+                return
+            }
+            if !low && gate.IsPaused() {
+                gate.Resume()
+                self.putState("backing-up")
+            }
+            return
+        }
+        if !self.running() && self.state() == "paused" && !self.batteryLow(true) { self.startBackup(false) }
+    }
+
+    fn startPolling(self) void {
+        if cells.Read(self.cell, fn(data daemonServiceData) bool { data.poll != 0 }) return
+        const serving = self.Clone()
+        const source = sit.AddTimeout(
+            sit.PriorityDefault(),
+            60000,
+            fn() bool capture($serving) {
+                if serving.state() != "waiting" {
+                    serving.cell.Edit(fn(&data daemonServiceData) void { data.poll = 0 })
+                    return false
+                }
+                serving.tryWaiting()
+                true
+            }
+        )
+        self.cell.Edit(fn(&data daemonServiceData) void capture(source) { data.poll = source })
+    }
+
+    fn resolveBase(self) Result<String, values.Fault> {
+        const kind = self.text("destination-kind")
+        const dests = self.dests()
+        if kind == "disk" {
+            const uuid = self.text("destination-id")
+            var secret Option<String> = .None
+            match dests.DiskForUuid(uuid) {
+                Some(disk): { if disk.Encrypted && disk.Locked { secret = PassphrasesLookup(uuid) } }
+                None: {}
+            }
+            return dests.MountDisk(uuid, secret)
+        }
+        if kind != "folder" && kind != "network" && kind != "cloud" {
+            return .Err(engine.Unavailable(tr("Choose where to keep your backups first")))
+        }
+        const path = self.text("destination-path")
+        if kind == "cloud" && !values.IsDirectory(path) { startCloudMount(path) }
+        if values.IsDirectory(path) return .Ok(path)
+        var label = self.text("destination-name")
+        if label == "" { label = values.BaseName(path) }
+        if kind == "cloud" return .Err(engine.Unavailable(fill("The online account “%s” is not connected", label)))
+        if kind == "network" return .Err(engine.Unavailable(fill("The network share “%s” is not connected", label)))
+        .Err(engine.Unavailable(fill("The folder “%s” is not available", label)))
+    }
+
+    fn remoteRepository(self, repository String) String {
+        self.sysconf().RepositoryName() + "/" + (if repository != "" { strings.Copy(repository) } else { engine.OwnRepository() })
+    }
+
+    fn findDestinationPlugin(self, plugin String) Result<engine.DestinationPlugin, values.Fault> {
+        if !self.sysconf().OffersDestination(plugin) return .Err(missingPlugin(plugin))
+        const manifest = engine.PluginRegistryFind(engine.PluginKind.Destination, plugin)
+        if manifest.IsNull() return .Err(missingPlugin(plugin))
+        .Ok(engine.NewDestinationPlugin(manifest))
+    }
+
+    fn dropBackend(self) void {
+        const backend = self.backend()
+        if backend.IsRemoteBackend() { backend.AsRemoteBackend().Close() }
+        self.setBackend(engine.NoBackend(), "")
+    }
+
+    fn openRemote(self, plugin String, target String, repository String, passphrase Option<String>) Result<engine.RemoteBackend, values.Fault> {
+        const found = self.findDestinationPlugin(plugin) else fault { return .Err(fault) }
+        const remote = engine.NewRemoteBackend(found.OpenStore(target), remoteCache(), cells.CopyOption(passphrase))
+        remote.Open(self.remoteRepository(repository)) else fault {
+            remote.Close()
+            return .Err(fault)
+        }
+        .Ok(remote)
+    }
+
+    fn ensureBackend(self) Result<engine.Backend, values.Fault> {
+        if self.text("destination-kind") == "plugin" return self.ensureRemote()
+        const base = self.resolveBase() else fault { return .Err(fault) }
+        const repository = self.dests().RepositoryIn(base)
+        const current = self.backend()
+        if !current.IsNull() && self.backendRepo() == repository && values.IsDirectory(repository) return .Ok(current)
+        const made = self.openLocal(base, repository) else fault { return .Err(fault) }
+        self.setBackend(made, repository)
+        .Ok(made)
+    }
+
+    fn ensureRemote(self) Result<engine.Backend, values.Fault> {
+        const plugin = self.text("destination-plugin")
+        const target = self.text("destination-target")
+        const repository = self.text("destination-repository")
+        const wanted = remoteId(plugin, target, repository)
+        const current = self.backend()
+        if !current.IsNull() && self.backendRepo() == wanted return .Ok(current)
+        self.dropBackend()
+        const secret = PassphrasesLookup(passphraseName(plugin, target, repository))
+        const remote = self.openRemote(plugin, target, repository, secret) else fault { return .Err(fault) }
+        self.setBackend(remote.AsBackend(), wanted)
+        .Ok(remote.AsBackend())
+    }
+
+    fn openLocal(self, base String, repository String) Result<engine.Backend, values.Fault> {
+        const made = self.createBackend() else fault { return .Err(fault) }
+        if !engine.MakePrivateFolders(repository) return .Err(engine.Unavailable(fill("Cannot write to %s", base)))
+        made.Open(repository) else fault { return .Err(fault) }
+        .Ok(made)
+    }
+
+    fn createBackend(self) Result<engine.Backend, values.Fault> {
+        const sysconf = self.sysconf()
+        const made = engine.BackendRegistryCreate(sysconf.Backend()) else fault { return .Err(fault) }
+        if made.IsLocalBackend() { made.AsLocalBackend().SetRequestedStore(sysconf.Store()) }
+        .Ok(made)
+    }
+
+    fn makePlan(self, label String) engine.BackupPlan {
+        const plan = engine.NewBackupPlan()
+        const settings = self.settings()
+        const sysconf = self.sysconf()
+        plan.SetSourceHome(values.HomeDirectory())
+        const providers = cells.Texts()
+        for id in settings.GetStrv("providers").Items() {
+            if sysconf.Offers(id) { providers.Add(strings.Copy(id)) }
+        }
+        plan.SetProviders(providers)
+        const chosen = settings.GetUserValue("exclusions")
+        plan.SetExclusions(if chosen.IsNull() { sysconf.DefaultExclusions() } else { settings.GetStrv("exclusions") })
+        plan.SetDeduplicate(settings.GetBoolean("deduplicate"))
+        plan.SetKeepLast(settings.GetInt("keep-last"))
+        plan.SetRetention(engine.RetentionModeParse(settings.GetString("retention")))
+        plan.SetHost(gio.GetHostName())
+        plan.SetLabel(label)
+        const helper = sysconf.SystemHelper()
+        plan.SetSystemHelper(
+            if helper != "" { helper } else { cells.Read(self.cell, fn(data daemonServiceData) String { strings.Copy(data.helperPath) }) }
+        )
+        plan.SetAbrootCommand(sysconf.AbrootCommand())
+        const root = cells.OrEmpty(values.EnvironmentText("SINGULARITY_BACKUPS_SYSTEM_ROOT"))
+        if root != "" { plan.SetSystemRoot(root) }
+        plan
+    }
+
+    fn setProgress(self, fraction f64, phase String, item String) void {
+        self.putFraction(fraction)
+        self.putPhase(phase)
+        self.putCurrentItem(item)
+        self.emit(
+            "Progress",
+            appcore.VariantsOf([appcore.VariantDouble(fraction), appcore.VariantString(phase), appcore.VariantString(item)])
+        )
+    }
+
+    fn runBackup(self, manual bool) void {
+        if self.running() return
+        for _ in range(0, 50, 1) {
+            if cells.Read(self.cell, fn(data daemonServiceData) bool { data.powerReady }) break
+            fibers.Sleep(100)
+        }
+        if self.running() return
+        if !manual && self.batteryLow(false) {
+            self.dropTimer()
+            self.putNextBackup(0)
+            self.putState("paused")
+            self.setProgress(0.0, "battery", "")
+            self.keepAlive(true)
+            return
+        }
+        const busy = newBusy()
+        const job = streams.NewCancellable()
+        const gate = engine.NewPauseGate()
+        self.cell.Edit(
+            fn(&data daemonServiceData) void capture(job, gate, manual) {
+                data.running = true
+                data.jobManual = manual
+                data.gate = gate.Clone()
+                data.job = job.Clone()
+            }
+        )
+        self.dropTimer()
+        self.putNextBackup(0)
+        self.putState("backing-up")
+        self.setProgress(0.0, "preparing", "")
+        const staging = values.JoinPath([values.UserCacheDirectory(), "singularity-backups", "staging"])
+        const made = self.makeSnapshot(manual, staging, gate, job)
+        self.setRunning(false)
+        self.setGate(engine.NoPauseGate())
+        const again = match made {
+            Ok(snapshot): {
+                self.backupDone(snapshot, manual)
+                true
+            }
+            Err(fault): {
+                engine.LocalBackendRemoveTree(staging)
+                self.backupFailed(fault, manual)
+            }
+        }
+        self.setJob(streams.NoCancellable())
+        if again { self.reschedule() }
+        discard busy
+    }
+
+    fn makeSnapshot(self, manual bool, staging String, gate engine.PauseGate, job streams.Cancellable) Result<engine.SnapshotInfo, values.Fault> {
+        const backend = self.ensureBackend() else fault { return .Err(fault) }
+        const plan = self.makePlan(if manual { "manual" } else { "automatic" })
+        plan.SetGate(gate)
+        const repository = self.backendRepo()
+        engine.LocalBackendRemoveTree(staging)
+        discard engine.MakePrivateFolders(staging)
+        const roots = self.prepareRoots(plan, staging, repository) else fault { return .Err(fault) }
+        const serving = self.Clone()
+        const progress = engine.NewProgressFunc(
+            fn(fraction f64, phase String, item String) void capture($serving) {
+                if serving.running() { serving.setProgress(fraction, if phase == "paused" { "battery" } else { strings.Copy(phase) }, item) }
+            }
+        )
+        const snapshot = backend.CreateSnapshot(plan, roots, job, progress) else fault { return .Err(fault) }
+        engine.LocalBackendRemoveTree(staging)
+        .Ok(snapshot)
+    }
+
+    /// Asks every chosen source for its folders, the files of the person last.
+    fn prepareRoots(self, plan engine.BackupPlan, staging String, repository String) Result<cells.List<engine.SourceRoot>, values.Fault> {
+        const roots = cells.Handles<engine.SourceRoot>()
+        const notes = cells.Texts()
+        const ordered = cells.Texts()
+        const chosen = plan.Providers()
+        for id in chosen.Items() {
+            if id != "userdata" { ordered.Add(strings.Copy(id)) }
+        }
+        if chosen.Contains("userdata") { ordered.Add("userdata") }
+        const all = engine.ProvidersAll()
+        for id in ordered.Items() {
+            var provider = engine.NoProvider()
+            for candidate in all.Items() {
+                if candidate.IdValue() == id { provider = candidate.Clone() }
+            }
+            if provider.IsNull() || !provider.Available(plan) continue
+            match provider.Prepare(plan, staging, .Some(strings.Copy(repository))) {
+                Ok(root): {
+                    if !root.IsNull() { roots.Add(root.Clone()) }
+                    roots.AddAll(provider.DataRoots(plan))
+                    if provider.IsPluginProvider() {
+                        const plugin = provider.AsPluginProvider()
+                        const exclusions = plan.Exclusions().Copy()
+                        exclusions.AddAll(plugin.HomeExclusions())
+                        plan.SetExclusions(exclusions)
+                        for warning in plugin.Warnings().Items() { notes.Add(provider.Title() + ": " + warning) }
+                    }
+                }
+                Err(fault): {
+                    if id == "userdata" { return .Err(fault.Clone()) }
+                    notes.Add(i18n.Fill2(tr("Skipped %s: %s"), provider.Title(), fault.Message))
+                }
+            }
+        }
+        plan.SetNotes(notes)
+        .Ok(roots)
+    }
+
+    fn backupDone(self, snapshot engine.SnapshotInfo, manual bool) void {
+        const store = self.store()
+        store.SetLastSuccess(nowSeconds())
+        store.SetLastError("")
+        store.SetLastSnapshot(snapshot.IdValue())
+        store.Save()
+        self.putLastBackup(store.LastSuccess())
+        self.putLastError("")
+        self.putState("idle")
+        self.setProgress(1.0, "done", "")
+        self.emit("Finished", appcore.VariantsOf([appcore.VariantString(snapshot.IdValue())]))
+        self.snapshotsChanged()
+        if !manual || !self.settings().GetBoolean("notify-completed") return
+        const count = snapshot.Warnings().Size()
+        const body = if count > 0 {
+            i18n.Fill1(
+                i18n.TrNIn(
+                    "singularity-backups",
+                    "Finished with %d warning. Open Backups for details.",
+                    "Finished with %d warnings. Open Backups for details.",
+                    count
+                ),
+                format.I32(count)
+            )
+        } else {
+            fill("Your files are backed up to %s", self.destinationName())
+        }
+        self.notifier().Send(tr("Backup Complete"), body, false)
+    }
+
+    /// Tells what went wrong; false when the backup waits for its place to come back.
+    fn backupFailed(self, fault values.Fault, manual bool) bool {
+        if engine.IsBackupError(fault, "CANCELLED") {
+            self.putState("idle")
+            self.setProgress(0.0, "cancelled", "")
+            return true
+        }
+        if engine.IsBackupError(fault, "UNAVAILABLE") && !manual {
+            self.putState("waiting")
+            self.putLastError(fault.Message)
+            self.setProgress(0.0, "waiting", "")
+            self.startPolling()
+            return false
+        }
+        const store = self.store()
+        store.SetLastFailure(nowSeconds())
+        store.SetLastError(fault.Message)
+        store.Save()
+        self.putLastError(fault.Message)
+        self.putState("error")
+        self.setProgress(0.0, "failed", "")
+        self.emit("Failed", appcore.VariantsOf([appcore.VariantString(fault.Message)]))
+        self.notifier().Send(tr("Backup Failed"), fault.Message, true)
+        true
+    }
+
+    fn BackUpNow(self) Result<void, values.Fault> {
+        if !self.configured() return .Err(engine.Unavailable(tr("Choose where to keep your backups first")))
+        if self.running() return .Err(engine.Busy(tr("A backup is already running")))
+        self.startBackup(true)
+        .Ok
+    }
+
+    fn Cancel(self) void {
+        const job = self.job()
+        if !job.IsNull() { job.Cancel() }
+        if self.running() || self.state() != "paused" return
+        self.putState(self.restingState())
+        self.setProgress(0.0, "cancelled", "")
+        self.reschedule()
+    }
+
+    fn restingState(self) String { if self.configured() { "idle" } else { "unconfigured" } }
+
+    fn GetStatus(self) appcore.Variant {
+        const r = appcore.NewVariantDict(appcore.NoVariant())
+        const settings = self.settings()
+        const power = self.power()
+        r.InsertValue("state", self.Property("State"))
+        r.InsertValue("fraction", self.Property("Fraction"))
+        r.InsertValue("phase", self.Property("Phase"))
+        r.InsertValue("last-backup", self.Property("LastBackup"))
+        r.InsertValue("next-backup", self.Property("NextBackup"))
+        r.InsertValue("last-error", self.Property("LastError"))
+        r.InsertValue("configured", self.Property("Configured"))
+        r.InsertValue("destination-kind", appcore.VariantString(settings.GetString("destination-kind")))
+        r.InsertValue("destination-name", self.Property("DestinationName"))
+        r.InsertValue("destination-path", appcore.VariantString(settings.GetString("destination-path")))
+        r.InsertValue("frequency", appcore.VariantString(settings.GetString("frequency")))
+        r.InsertValue("keep-last", appcore.VariantInt32(settings.GetInt("keep-last")))
+        r.InsertValue("retention", appcore.VariantString(settings.GetString("retention")))
+        r.InsertValue("engine", appcore.VariantString(self.sysconf().Backend()))
+        r.InsertValue("power-backend", appcore.VariantString(power.Backend()))
+        r.InsertValue("on-battery", appcore.VariantBoolean(power.OnBattery()))
+        r.InsertValue("battery-percent", appcore.VariantDouble(power.Percent()))
+        r.InsertValue("available", appcore.VariantBoolean(false))
+        r.InsertValue("destination-plugin", appcore.VariantString(settings.GetString("destination-plugin")))
+        r.InsertValue("destination-repository", appcore.VariantString(settings.GetString("destination-repository")))
+        if !self.configured() return r.End()
+        self.addRepository(r) else fault {
+            r.InsertValue("unavailable-reason", appcore.VariantString(fault.Message))
+            r.InsertValue("needs-passphrase", appcore.VariantBoolean(engine.IsBackupError(fault, "PASSPHRASE")))
+            return r.End()
+        }
+        r.End()
+    }
+
+    fn addRepository(self, r appcore.VariantDict) Result<void, values.Fault> {
+        const backend = self.ensureBackend() else fault { return .Err(fault) }
+        const stats = backend.Stats() else fault { return .Err(fault) }
+        const all = backend.ListSnapshots() else fault { return .Err(fault) }
+        r.InsertValue("available", appcore.VariantBoolean(true))
+        r.InsertValue("used", appcore.VariantUint64(stats.Used()))
+        r.InsertValue("free", appcore.VariantUint64(stats.Free()))
+        r.InsertValue("capacity", appcore.VariantUint64(stats.Capacity()))
+        r.InsertValue("incremental", appcore.VariantBoolean(stats.Links()))
+        r.InsertValue("store", appcore.VariantString(stats.Store()))
+        r.InsertValue("encrypted", appcore.VariantBoolean(stats.Encrypted()))
+        r.InsertValue("snapshots", appcore.VariantInt32(all.Size()))
+        r.InsertValue("repository", appcore.VariantString(self.backendRepo()))
+        .Ok
+    }
+
+    fn ListSnapshots(self) Result<appcore.Variant, values.Fault> {
+        const backend = self.ensureBackend() else fault { return .Err(fault) }
+        const all = backend.ListSnapshots() else fault { return .Err(fault) }
+        const tables = appcore.NewVariants()
+        for snapshot in all.Items() { tables.Add(snapshot.ToVariant()) }
+        .Ok(tableList(tables))
+    }
+
+    fn ListDirectory(self, snapshot String, path String) Result<appcore.Variant, values.Fault> {
+        const backend = self.ensureBackend() else fault { return .Err(fault) }
+        const entries = backend.ListDirectory(snapshot, engine.RestorerToTree(path)) else fault { return .Err(fault) }
+        const tables = appcore.NewVariants()
+        for entry in entries.Items() {
+            const shown = entry.Copy()
+            shown.SetPath(engine.RestorerFromTree(entry.Path()))
+            tables.Add(shown.ToVariant())
+        }
+        .Ok(tableList(tables))
+    }
+
+    fn GetFile(self, snapshot String, path String) Result<String, values.Fault> {
+        const backend = self.ensureBackend() else fault { return .Err(fault) }
+        backend.Materialize(snapshot, engine.RestorerToTree(path), streams.NoCancellable())
+    }
+
+    fn Versions(self, path String) Result<appcore.Variant, values.Fault> {
+        const backend = self.ensureBackend() else fault { return .Err(fault) }
+        const all = backend.ListSnapshots() else fault { return .Err(fault) }
+        const tables = appcore.NewVariants()
+        var last = engine.NoEntry()
+        for snapshot in all.Items() {
+            const entry = backend.Lookup(snapshot.IdValue(), engine.RestorerToTree(path)) else fault { return .Err(fault) }
+            if entry.IsNull() {
+                last = engine.NoEntry()
+                continue
+            }
+            if !last.IsNull() && last.SameContent(entry) continue
+            entry.SetChange(if last.IsNull() { engine.Change.Added } else { engine.Change.Changed })
+            entry.SetPath(path)
+            last = entry.Clone()
+            const table = appcore.NewVariantDict(entry.ToVariant())
+            table.InsertValue("snapshot", appcore.VariantString(snapshot.IdValue()))
+            table.InsertValue("created", appcore.VariantInt64(snapshot.Created()))
+            tables.Add(table.End())
+        }
+        .Ok(tableList(tables))
+    }
+
+    fn CheckRestore(self, paths cells.List<String>, target String) Result<cells.List<String>, values.Fault> {
+        const backend = self.ensureBackend() else fault { return .Err(fault) }
+        .Ok(engine.NewRestorer(backend, values.HomeDirectory()).Conflicts(paths, target))
+    }
+
+    fn beginWork(self, state String) void {
+        self.setRunning(true)
+        self.putState(state)
+        self.setProgress(0.0, state, "")
+    }
+
+    fn endWork(self) void {
+        self.setRunning(false)
+        self.putState(self.restingState())
+        self.setProgress(1.0, "done", "")
+    }
+
+    fn Restore(self, snapshot String, paths cells.List<String>, target String, policy String) Result<cells.List<String>, values.Fault> {
+        if self.running() return .Err(waitForBackup())
+        const backend = self.ensureBackend() else fault { return .Err(fault) }
+        self.beginWork("restoring")
+        const restored = engine.NewRestorer(backend, values.HomeDirectory()).Restore(
+            snapshot,
+            paths,
+            target,
+            engine.ConflictPolicyParse(policy),
+            streams.NoCancellable()
+        )
+        self.endWork()
+        self.reschedule()
+        restored
+    }
+
+    fn RestoreAll(self, snapshot String, providers cells.List<String>) Result<void, values.Fault> {
+        if self.running() return .Err(waitForBackup())
+        const backend = self.ensureBackend() else fault { return .Err(fault) }
+        self.beginWork("restoring")
+        const plan = self.makePlan("")
+        const failures = cells.Texts()
+        for id in providers.Items() {
+            const provider = engine.ProvidersFind(id)
+            if provider.IsNull() continue
+            self.setProgress(0.0, "restoring", provider.Title())
+            match provider.RestoreAll(backend, snapshot, plan, streams.NoCancellable()) {
+                Ok: {}
+                Err(fault): failures.Add(strings.Copy(fault.Message))
+            }
+        }
+        self.endWork()
+        self.reschedule()
+        if !failures.IsEmpty() return .Err(engine.Failed(cells.Join("\n", failures)))
+        .Ok
+    }
+
+    fn Verify(self, snapshot String) Result<appcore.Variant, values.Fault> {
+        if self.running() return .Err(waitForBackup())
+        const backend = self.ensureBackend() else fault { return .Err(fault) }
+        self.beginWork("verifying")
+        var id = strings.Copy(snapshot)
+        const checked = self.verifyWith(backend, &id)
+        self.endWork()
+        const result = checked else fault { return .Err(fault) }
+        self.reportDriveCheck(result)
+        const table = appcore.NewVariantDict(appcore.NoVariant())
+        table.InsertValue("snapshot", appcore.VariantString(id))
+        table.InsertValue("checked", appcore.VariantUint64(result.Checked()))
+        table.InsertValue("damaged", appcore.VariantStrv(result.Damaged()))
+        table.InsertValue("missing", appcore.VariantStrv(result.Missing()))
+        table.InsertValue("ok", appcore.VariantBoolean(result.Ok()))
+        .Ok(table.End())
+    }
+
+    fn verifyWith(self, backend engine.Backend, &id String) Result<engine.VerifyResult, values.Fault> {
+        if id == "" {
+            const all = backend.ListSnapshots() else fault { return .Err(fault) }
+            if all.IsEmpty() return .Err(engine.NotFound(tr("There are no backups yet")))
+            id = all.Last().IdValue()
+        }
+        const serving = self.Clone()
+        const progress = engine.NewProgressFunc(
+            fn(fraction f64, phase String, item String) void capture($serving) { serving.setProgress(fraction, "verifying", item) }
+        )
+        backend.Verify(id, streams.NoCancellable(), progress)
+    }
+
+    fn reportDriveCheck(self, result engine.VerifyResult) void {
+        if self.text("destination-kind") != "disk" return
+        const disk = self.dests().DiskForUuid(self.text("destination-id")) else { return }
+        if disk.Device == "" return
+        const detail = if result.Ok() {
+            ""
+        } else {
+            format.I32(result.Damaged().Size()) + " damaged, " + format.I32(result.Missing().Size()) + " missing"
+        }
+        services.DriveHealthReportBackup(disk.Device, result.Ok(), detail)
+    }
+
+    fn DeleteSnapshot(self, snapshot String) Result<void, values.Fault> {
+        if self.running() return .Err(waitForBackup())
+        const backend = self.ensureBackend() else fault { return .Err(fault) }
+        backend.DeleteSnapshot(snapshot) else fault { return .Err(fault) }
+        self.snapshotsChanged()
+        .Ok
+    }
+
+    fn ListProviders(self) appcore.Variant {
+        const plan = self.makePlan("")
+        const enabled = self.settings().GetStrv("providers")
+        const sysconf = self.sysconf()
+        const tables = appcore.NewVariants()
+        for provider in engine.ProvidersAll().Items() {
+            const id = provider.IdValue()
+            const external = provider.IsPluginProvider()
+            if !sysconf.Offers(id) && (!external || !sysconf.Offers("*")) continue
+            const table = appcore.NewVariantDict(appcore.NoVariant())
+            table.InsertValue("id", appcore.VariantString(id))
+            table.InsertValue("title", appcore.VariantString(provider.Title()))
+            table.InsertValue("description", appcore.VariantString(provider.Description()))
+            table.InsertValue("icon", appcore.VariantString(provider.IconName()))
+            table.InsertValue("available", appcore.VariantBoolean(provider.Available(plan)))
+            table.InsertValue("enabled", appcore.VariantBoolean(enabled.Contains(id)))
+            table.InsertValue("plugin", appcore.VariantBoolean(external))
+            table.InsertValue("reason", appcore.VariantString(if external { provider.AsPluginProvider().UnavailableReason() } else { "" }))
+            table.InsertValue(
+                "user-installed",
+                appcore.VariantBoolean(external && provider.AsPluginProvider().Manifest().UserInstalled())
+            )
+            tables.Add(table.End())
+        }
+        tableList(tables)
+    }
+
+    fn ListRemoteDestinations(self) appcore.Variant {
+        const sysconf = self.sysconf()
+        const tables = appcore.NewVariants()
+        for manifest in engine.PluginRegistryDiscover(engine.PluginKind.Destination).Items() {
+            if !sysconf.OffersDestination(manifest.IdValue()) continue
+            for target in engine.NewDestinationPlugin(manifest).Targets().Items() { tables.Add(targetTable(manifest, target)) }
+        }
+        tableList(tables)
+    }
+
+    fn InspectRemote(self, plugin String, target String) Result<appcore.Variant, values.Fault> {
+        const found = self.findDestinationPlugin(plugin) else fault { return .Err(fault) }
+        const store = found.OpenStore(target)
+        const inspected = self.inspectStore(store)
+        store.Close()
+        inspected
+    }
+
+    fn inspectStore(self, store engine.RemoteStore) Result<appcore.Variant, values.Fault> {
+        const mine = engine.OwnRepository()
+        const space = store.Space() else fault { return .Err(fault) }
+        const root = self.sysconf().RepositoryName()
+        const head = root + "/"
+        const tail = "/repository.json"
+        const sets = appcore.NewVariants()
+        const objects = store.List(root, streams.NoCancellable()) else fault { return .Err(fault) }
+        for item in objects.Items() {
+            const key = item.Key()
+            if !strings.StartsWith(key, head) || !strings.EndsWith(key, tail) continue
+            const length = cells.Length(key) - cells.Length(head) - cells.Length(tail)
+            if length < 0 continue
+            const name = cells.Substring(key, cells.Length(head), length)
+            if cells.IndexOf(name, "/", 0) >= 0 continue
+            const info = engine.RemoteBackendPeek(store, head + name) else fault { return .Err(fault) }
+            const table = appcore.NewVariantDict(appcore.NoVariant())
+            table.InsertValue("name", appcore.VariantString(name))
+            table.InsertValue("encrypted", appcore.VariantBoolean(!info.IsNull() && info.HasMember("encryption")))
+            table.InsertValue("this-computer", appcore.VariantBoolean(name == mine))
+            sets.Add(table.End())
+        }
+        const r = appcore.NewVariantDict(appcore.NoVariant())
+        r.InsertValue("repositories", tableList(sets))
+        r.InsertValue("used", appcore.VariantUint64(space.Used))
+        r.InsertValue("total", appcore.VariantUint64(space.Total))
+        r.InsertValue("free", appcore.VariantUint64(if space.Total > space.Used { space.Total - space.Used } else { 0 }))
+        r.InsertValue("this-computer", appcore.VariantString(mine))
+        .Ok(r.End())
+    }
+
+    fn Estimate(self) appcore.Variant {
+        const plan = self.makePlan("")
+        const exclusions = engine.NewExclusions(plan.Exclusions())
+        exclusions.AddPath(".local/state/singularity-backups")
+        var bytes u64 = 0
+        var files u64 = 0
+        const complete = engine.EstimateFolder(plan.SourceHome(), "", exclusions, values.MonotonicMicros() + 8000000, &bytes, &files)
+        const r = appcore.NewVariantDict(appcore.NoVariant())
+        r.InsertValue("bytes", appcore.VariantUint64(bytes))
+        r.InsertValue("files", appcore.VariantUint64(files))
+        r.InsertValue("complete", appcore.VariantBoolean(complete))
+        r.End()
+    }
+
+    /// Starts from what a new place already holds: the date and the name of its newest backup.
+    fn adoptHistory(self, all cells.List<engine.SnapshotInfo>) void {
+        const store = self.store()
+        store.Reset()
+        if !all.IsEmpty() {
+            store.SetLastSuccess(all.Last().Created())
+            store.SetLastSnapshot(all.Last().IdValue())
+            store.Save()
+        }
+        self.putLastBackup(store.LastSuccess())
+        self.putLastError("")
+    }
+
+    fn SetRemoteDestination(self, plugin String, target String, name String, repository String, passphrase String) Result<appcore.Variant, values.Fault> {
+        if self.running() return .Err(waitForBackup())
+        const key = passphraseName(plugin, target, repository)
+        const secret = if passphrase != "" { .Some(strings.Copy(passphrase)) } else { PassphrasesLookup(key) }
+        const remote = self.openRemote(plugin, target, repository, secret) else fault { return .Err(fault) }
+        const all = remote.ListSnapshots() else fault {
+            remote.Close()
+            return .Err(fault)
+        }
+        const stats = remote.Stats() else fault {
+            remote.Close()
+            return .Err(fault)
+        }
+        if remote.Encrypted() && passphrase != "" { discard PassphrasesStore(key, passphrase) }
+        self.dropBackend()
+        const settings = self.settings()
+        settings.Delay()
+        discard settings.SetString("destination-kind", "plugin")
+        discard settings.SetString("destination-plugin", plugin)
+        discard settings.SetString("destination-target", target)
+        discard settings.SetString("destination-repository", repository)
+        discard settings.SetString("destination-id", "")
+        discard settings.SetString("destination-path", "")
+        discard settings.SetString("destination-name", name)
+        discard settings.SetBoolean("destination-encrypted", remote.Encrypted())
+        settings.Apply()
+        gio.SettingsSync()
+        self.adoptHistory(all)
+        self.setBackend(remote.AsBackend(), remoteId(plugin, target, repository))
+        self.forgetFirst()
+        self.refreshConfigured()
+        self.snapshotsChanged()
+        const elsewhere = repository != "" && repository != engine.OwnRepository()
+        if all.IsEmpty() && !elsewhere { self.startBackup(true) } else { self.reschedule() }
+        const table = appcore.NewVariantDict(appcore.NoVariant())
+        table.InsertValue("snapshots", appcore.VariantInt32(all.Size()))
+        table.InsertValue("incremental", appcore.VariantBoolean(true))
+        table.InsertValue("store", appcore.VariantString(stats.Store()))
+        table.InsertValue("encrypted", appcore.VariantBoolean(remote.Encrypted()))
+        table.InsertValue("created", appcore.VariantBoolean(remote.CreatedNow()))
+        .Ok(table.End())
+    }
+
+    fn ListDestinations(self) appcore.Variant {
+        for _ in range(0, 60, 1) {
+            if !cells.Read(self.cell, fn(data daemonServiceData) bool { data.udisksPending }) break
+            fibers.Sleep(50)
+        }
+        const dests = self.dests()
+        const tables = appcore.NewVariants()
+        for place in dests.ListDisks().Items() { tables.Add(place.ToVariant()) }
+        const direct = self.sysconf().OffersDestination("cloud") && !engine.PluginRegistryFind(engine.PluginKind.Destination, "cloud").IsNull()
+        if !direct { addPlaces(tables, dests, listCloudDrives()) }
+        addPlaces(tables, dests, listNetworkMounts())
+        tableList(tables)
+    }
+
+    fn SetDestination(self, kind String, target String, name String, encrypted bool) Result<appcore.Variant, values.Fault> {
+        if self.running() return .Err(waitForBackup())
+        if kind != "disk" && kind != "folder" && kind != "network" && kind != "cloud" return .Err(engine.Unsupported(tr("Unknown destination")))
+        self.dropBackend()
+        const base = self.baseFor(kind, target, encrypted) else fault { return .Err(fault) }
+        const repository = self.dests().RepositoryIn(base)
+        const backend = self.openLocal(base, repository) else fault { return .Err(fault) }
+        const all = backend.ListSnapshots() else fault { return .Err(fault) }
+        const stats = backend.Stats() else fault { return .Err(fault) }
+        const settings = self.settings()
+        settings.Delay()
+        discard settings.SetString("destination-kind", kind)
+        discard settings.SetString("destination-id", if kind == "disk" { strings.Copy(target) } else { "" })
+        discard settings.SetString("destination-path", if kind == "disk" { "" } else { strings.Copy(target) })
+        discard settings.SetString("destination-name", name)
+        discard settings.SetBoolean("destination-encrypted", encrypted)
+        discard settings.SetString("destination-plugin", "")
+        discard settings.SetString("destination-target", "")
+        discard settings.SetString("destination-repository", "")
+        settings.Apply()
+        gio.SettingsSync()
+        self.adoptHistory(all)
+        self.setBackend(backend, repository)
+        self.forgetFirst()
+        self.refreshConfigured()
+        self.snapshotsChanged()
+        if all.IsEmpty() { self.startBackup(true) } else { self.reschedule() }
+        const table = appcore.NewVariantDict(appcore.NoVariant())
+        table.InsertValue("snapshots", appcore.VariantInt32(all.Size()))
+        table.InsertValue("incremental", appcore.VariantBoolean(stats.Links()))
+        table.InsertValue("store", appcore.VariantString(stats.Store()))
+        table.InsertValue("repository", appcore.VariantString(repository))
+        .Ok(table.End())
+    }
+
+    fn baseFor(self, kind String, target String, encrypted bool) Result<String, values.Fault> {
+        if kind == "disk" {
+            const secret = if encrypted { PassphrasesLookup(target) } else { .None }
+            return self.dests().MountDisk(target, secret)
+        }
+        if !values.IsDirectory(target) return .Err(engine.Unavailable(fill("The folder “%s” is not available", values.BaseName(target))))
+        .Ok(strings.Copy(target))
+    }
+
+    fn ForgetDestination(self) Result<void, values.Fault> {
+        if self.running() return .Err(waitForBackup())
+        const settings = self.settings()
+        settings.Delay()
+        for key in ["destination-kind", "destination-id", "destination-path", "destination-name"] { discard settings.SetString(key, "") }
+        discard settings.SetBoolean("destination-encrypted", false)
+        for key in ["destination-plugin", "destination-target", "destination-repository"] { discard settings.SetString(key, "") }
+        settings.Apply()
+        gio.SettingsSync()
+        self.store().Reset()
+        self.putLastBackup(0)
+        self.putLastError("")
+        self.dropBackend()
+        self.refreshConfigured()
+        self.reschedule()
+        .Ok
+    }
+
+    fn PrepareDisk(self, objectPath String, label String, passphrase String) Result<String, values.Fault> {
+        if self.running() return .Err(waitForBackup())
+        const secret Option<String> = if passphrase != "" { .Some(strings.Copy(passphrase)) } else { .None }
+        const uuid = self.dests().PrepareDisk(objectPath, label, secret) else fault { return .Err(fault) }
+        if passphrase != "" { discard PassphrasesStore(uuid, passphrase) }
+        .Ok(uuid)
+    }
+
+    fn onSetting(self, key String) void {
+        const place = strings.StartsWith(key, "destination-")
+        if place {
+            self.dropBackend()
+            self.refreshConfigured()
+        }
+        if key == "frequency" || place { self.reschedule() }
+        if key == "pause-on-battery" || key == "battery-threshold" { self.onPower() }
+    }
+
+    fn begin(self) void {
+        const store = self.store()
+        self.putLastBackup(store.LastSuccess())
+        self.putLastError(cells.Read(self.cell, fn(data daemonServiceData) String { data.store.LastError() }))
+        const watching = self.Clone()
+        discard self.settings().OnChanged("", fn(key String) void capture($watching) { watching.onSetting(key) })
+        const powered = self.Clone()
+        background(fn() void capture($powered) {
+            powered.power().Start()
+            powered.cell.Edit(fn(&data daemonServiceData) void { data.powerReady = true })
+        })
+        self.refreshConfigured()
+        const connecting = self.Clone()
+        background(fn() void capture($connecting) {
+            const waiting = connecting.Clone()
+            connecting.dests().ConnectUdisks(fn() void capture($waiting) { if waiting.state() == "waiting" { waiting.tryWaiting() } })
+            connecting.cell.Edit(fn(&data daemonServiceData) void { data.udisksPending = false })
+            connecting.reschedule()
+        })
+    }
+}
+
+fn missingPlugin(plugin String) values.Fault { engine.Unavailable(fill("The backup destination “%s” is not installed", plugin)) }
+
+fn waitForBackup() values.Fault { engine.Busy(tr("Wait for the current backup to finish")) }
+
+fn passphraseName(plugin String, target String, repository String) String { "remote:" + plugin + ":" + target + ":" + repository }
+
+fn remoteId(plugin String, target String, repository String) String { plugin + "|" + target + "|" + repository }
+
+fn remoteCache() String { values.JoinPath([values.UserCacheDirectory(), "singularity-backups", "remote"]) }
+
+fn tableList(tables cells.List<appcore.Variant>) appcore.Variant {
+    const list = appcore.NewVariantBuilder("aa{sv}")
+    for table in tables.Items() { list.AddValue(table) }
+    list.End()
+}
+
+fn addPlaces(tables cells.List<appcore.Variant>, dests Destinations, places cells.List<Destination>) void {
+    for place in places.Items() {
+        var shown = place.Clone()
+        shown.HasBackups = dests.HoldsBackups(shown.MountPoint)
+        tables.Add(shown.ToVariant())
+    }
+}
+
+fn targetIcon(manifest engine.PluginManifest, target engine.PluginTarget) String {
+    if target.Icon() != "" return target.Icon()
+    if manifest.IconName() != "" return manifest.IconName()
+    "folder-remote"
+}
+
+fn targetTable(manifest engine.PluginManifest, target engine.PluginTarget) appcore.Variant {
+    const total = target.Total()
+    const used = target.Used()
+    const t = appcore.NewVariantDict(appcore.NoVariant())
+    t.InsertValue("kind", appcore.VariantString("plugin"))
+    t.InsertValue("plugin", appcore.VariantString(manifest.IdValue()))
+    t.InsertValue("plugin-name", appcore.VariantString(manifest.Name()))
+    t.InsertValue("id", appcore.VariantString(target.IdValue()))
+    t.InsertValue("name", appcore.VariantString(target.Name()))
+    t.InsertValue("detail", appcore.VariantString(target.Detail()))
+    t.InsertValue("icon", appcore.VariantString(targetIcon(manifest, target)))
+    t.InsertValue("available", appcore.VariantBoolean(target.Available()))
+    t.InsertValue("reason", appcore.VariantString(target.Reason()))
+    t.InsertValue("size", appcore.VariantUint64(total))
+    t.InsertValue("free", appcore.VariantUint64(if total > used { total - used } else { 0 }))
+    t.InsertValue("used", appcore.VariantUint64(used))
+    t.InsertValue("can-hold-backups", appcore.VariantBoolean(target.Available()))
+    t.InsertValue("supports-links", appcore.VariantBoolean(false))
+    t.InsertValue("remote", appcore.VariantBoolean(true))
+    t.End()
+}
+
+/// Makes the serving. Without a connection nothing is announced, as in a test.
+fn NewDaemonService(
+    bus appcore.BusLink,
+    configFiles cells.List<String>,
+    helperPath String,
+    $keepAlive fn(bool) void,
+    $openApp fn() void
+) DaemonService {
+    const sysconf = engine.SystemConfigLoad(configFiles)
+    const link = cells.NullCell<daemonServiceData>()
+    const later = cells.NewCell<cells.Cell<daemonServiceData>>(link)
+    const seen = later.Clone()
+    const power = NewPowerSource(fn() void capture($seen) {
+        const cell = cells.Read(seen, fn(cell cells.Cell<daemonServiceData>) cells.Cell<daemonServiceData> { cell.Clone() })
+        if !cell.IsNull() { (DaemonService { cell = cell }).onPower() }
+    })
+    const serving = DaemonService {
+        cell = cells.NewCell<daemonServiceData>(
+            daemonServiceData {
+                shown = serviceState {
+                    state = "idle"
+                    fraction = 0.0
+                    phase = ""
+                    currentItem = ""
+                    lastBackup = 0
+                    nextBackup = 0
+                    lastError = ""
+                    configured = false
+                    destinationName = ""
+                }
+                pending = cells.Texts()
+                bus = appcore.NoBusLink()
+                settings = appcore.NewSettings("dev.sinty.backups")
+                sysconf = sysconf.Clone()
+                dests = NewDestinations(sysconf.RepositoryName())
+                store = NewStateFile()
+                notifier = NewNotifier(bus, $openApp)
+                power = power
+                helperPath = strings.Copy(helperPath)
+                backend = engine.NoBackend()
+                backendRepo = ""
+                job = streams.NoCancellable()
+                timer = 0
+                poll = 0
+                firstSchedule = true
+                running = false
+                udisksPending = true
+                gate = engine.NoPauseGate()
+                jobManual = false
+                powerReady = false
+                keepAlive = cells.NewCell<fn(bool) void>($keepAlive)
+            }
+        )
+    }
+    later.Edit(fn(&cell cells.Cell<daemonServiceData>) void capture(serving) { cell = serving.cell.Clone() })
+    serving.begin()
+    serving.cell.Edit(fn(&data daemonServiceData) void capture(bus) { data.bus = bus.Clone() })
+    serving
+}

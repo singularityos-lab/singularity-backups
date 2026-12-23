@@ -1,0 +1,223 @@
+package main
+
+import backups.engine as engine
+import sinty
+import sinty.cells
+import sinty.fibers
+import sinty.platform
+import sinty.values
+import sit
+import std.text as strings
+
+struct powerSourceData {
+    available bool
+    onBattery bool
+    percent f64
+    backend String
+    sysfs String
+    daemon Option<sinty.BusProxy>
+    device Option<sinty.BusProxy>
+    changed sinty.Action
+}
+
+/// Tells whether the computer runs on its battery, from UPower or from the kernel.
+struct PowerSource implements cells.Handle<PowerSource> {
+    cell cells.Cell<powerSourceData>
+
+    fn Clone(self) PowerSource { PowerSource { cell = self.cell.Clone() } }
+
+    fn Same(self, other PowerSource) bool { self.cell.Same(other.cell) }
+
+    fn OnBattery(self) bool { cells.Read(self.cell, fn(data powerSourceData) bool { data.onBattery }) }
+
+    fn Percent(self) f64 { cells.Read(self.cell, fn(data powerSourceData) f64 { data.percent }) }
+
+    fn Backend(self) String { cells.Read(self.cell, fn(data powerSourceData) String { strings.Copy(data.backend) }) }
+
+    fn setBackend(self, name String) void { self.cell.Edit(fn(&data powerSourceData) void capture(name) { data.backend = strings.Copy(name) }) }
+
+    fn sysfs(self) String { cells.Read(self.cell, fn(data powerSourceData) String { strings.Copy(data.sysfs) }) }
+
+    fn Start(self) void {
+        self.loadConfig()
+        if self.startUPower() return
+        if !self.readSysfs() return
+        self.setBackend("sysfs")
+        const source = self.Clone()
+        discard sit.AddTimeout(
+            sit.PriorityDefault(),
+            60000,
+            fn() bool capture($source) {
+                discard source.readSysfs()
+                true
+            }
+        )
+    }
+
+    fn startUPower(self) bool {
+        const upower = openProxy("/org/freedesktop/UPower", upowerName()) else { return false }
+        const device = openProxy("/org/freedesktop/UPower/devices/DisplayDevice", upowerName() + ".Device") else { return false }
+        if upower.GetNameOwner().IsNone() || upower.GetCachedProperty("OnBattery").IsNone() {
+            upower.Dispose()
+            device.Dispose()
+            return false
+        }
+        self.setBackend("upower")
+        const first = self.Clone()
+        discard upower.OnPropertiesChanged(fn(change sinty.BusProxyPropertiesChange) void capture($first) { first.readUPower() })
+        const second = self.Clone()
+        discard device.OnPropertiesChanged(fn(change sinty.BusProxyPropertiesChange) void capture($second) { second.readUPower() })
+        self.cell.Edit(
+            fn(&data powerSourceData) void capture(upower, device) {
+                data.daemon = .Some(upower)
+                data.device = .Some(device)
+            }
+        )
+        self.readUPower()
+        true
+    }
+
+    fn loadConfig(self) void {
+        const dirs = systemConfigDirectories()
+        dirs.Add(engine.SystemConfigFolder())
+        for dir in dirs.Items() {
+            const kept = platform.NewKeyFile()
+            if kept.LoadFromFile(values.JoinPath([dir, "singularity", "power.conf"]), 0).IsErr() continue
+            if !kept.HasKey("Battery", "SysfsPath") return
+            const path = kept.GetString("Battery", "SysfsPath") else { return }
+            self.cell.Edit(fn(&data powerSourceData) void capture(path) { data.sysfs = cells.Strip(path) })
+            return
+        }
+    }
+
+    fn update(self, has bool, battery bool, level f64) void {
+        const changed = cells.Change(
+            self.cell,
+            fn(&data powerSourceData) Option<sinty.Action> capture(has, battery, level) {
+                const differs = has != data.available || battery != data.onBattery || level != data.percent
+                data.available = has
+                data.onBattery = battery
+                data.percent = level
+                if differs { .Some(data.changed.Clone()) } else { .None }
+            }
+        )
+        const tell = changed else { return }
+        tell.Call()
+    }
+
+    fn readUPower(self) void {
+        const onBattery = self.cached(true, "OnBattery")
+        const level = self.cached(false, "Percentage")
+        const present = self.cached(false, "IsPresent")
+        const has = match present {
+            Some(value): value.Bool()
+            None: true
+        }
+        const battery = match onBattery {
+            Some(value): value.Bool() && has
+            None: false
+        }
+        const percent = match level {
+            Some(value): value.Double()
+            None: -1.0
+        }
+        self.update(true, battery, percent)
+    }
+
+    fn cached(self, ofDaemon bool, name String) Option<sinty.Variant> {
+        cells.Read(
+            self.cell,
+            fn(data powerSourceData) Option<sinty.Variant> capture(ofDaemon, name) {
+                if ofDaemon return cachedIn(data.daemon, name)
+                cachedIn(data.device, name)
+            }
+        )
+    }
+
+    fn readSysfs(self) bool {
+        const root = self.sysfs()
+        const names = values.ListDirectory(root) else { return false }
+        var anyBattery = false
+        var mainsOnline = false
+        var discharging = false
+        var total = 0.0
+        var count = 0
+        for name in names.Items() {
+            const path = values.JoinPath([strings.Copy(root), strings.Copy(name)])
+            const kind = readValue(path, "type")
+            if kind == "Mains" || kind == "USB" {
+                if readValue(path, "online") == "1" { mainsOnline = true }
+                continue
+            }
+            if kind != "Battery" || readValue(path, "scope") == "Device" continue
+            anyBattery = true
+            if readValue(path, "status") == "Discharging" { discharging = true }
+            const capacity = readValue(path, "capacity")
+            if capacity == "" continue
+            total += values.ParseReal(capacity)
+            count += 1
+        }
+        if !anyBattery {
+            self.update(false, false, -1.0)
+            return true
+        }
+        const level = if count > 0 { total / f64.From(count) } else { -1.0 }
+        self.update(true, discharging && !mainsOnline, level)
+        true
+    }
+}
+
+fn upowerName() String { "org.freedesktop.UPower" }
+
+fn cachedIn(proxy Option<sinty.BusProxy>, name String) Option<sinty.Variant> {
+    match proxy {
+        Some(found): found.GetCachedProperty(name)
+        None: .None
+    }
+}
+
+fn openProxy(path String, iface String) Option<sinty.BusProxy> {
+    const opened = fibers.Await<Result<sinty.BusProxy, String>>(
+        fn(given fibers.Answer<Result<sinty.BusProxy, String>>) void capture(path, iface) {
+            const back = given.Clone()
+            sinty.NewBusProxyForBus(
+                true,
+                sinty.BusProxyFlagsDoNotAutoStart(),
+                upowerName(),
+                path,
+                iface,
+                fn($made Result<sinty.BusProxy, String>) void capture($back) { back.Give($made) }
+            )
+        }
+    )
+    const proxy = opened else { return .None }
+    .Some(proxy)
+}
+
+fn systemConfigDirectories() cells.List<String> {
+    const set = cells.OrEmpty(values.EnvironmentText("XDG_CONFIG_DIRS"))
+    if set == "" return cells.TextsOf(["/etc/xdg"])
+    cells.Split(set, ":", 0)
+}
+
+fn readValue(dir String, name String) String {
+    const text = values.ReadFile(values.JoinPath([strings.Copy(dir), strings.Copy(name)])) else { return "" }
+    cells.Strip(text.Text())
+}
+
+fn NewPowerSource($changed fn() void) PowerSource {
+    PowerSource {
+        cell = cells.NewCell<powerSourceData>(
+            powerSourceData {
+                available = false
+                onBattery = false
+                percent = -1.0
+                backend = "none"
+                sysfs = "/sys/class/power_supply"
+                daemon = .None
+                device = .None
+                changed = sinty.NewAction($changed)
+            }
+        )
+    }
+}

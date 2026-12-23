@@ -1,0 +1,221 @@
+package main
+
+import backups.engine as engine
+import sinty.cells
+import sinty.i18n
+import sinty.jsondoc
+import sinty.values
+import sit.gio
+import std.format
+import std.text as strings
+
+/// Saves which cpak apps are installed, tells where their data is and installs them again.
+struct cpakSource {
+    home String
+    cpak String
+
+    fn installation(self) String {
+        const root = variable("CPAK_INSTALLATION_PATH")
+        if root != "" return root
+        under(self.home, ".local/share/cpak")
+    }
+
+    fn storePath(self) String {
+        const store = variable("CPAK_STORE_PATH")
+        if store != "" return store
+        under(self.installation(), "store")
+    }
+
+    fn run(self, args cells.List<String>, seconds i32) Result<String, values.Fault> {
+        const argv = cells.TextsOf(["timeout", format.I32(seconds), strings.Copy(self.cpak)])
+        argv.AddAll(args)
+        const end = engine.RunProgram(argv, true, true, cells.TextTable(), engine.Never()) else fault { return .Err(fault) }
+        if end.Status == 0 return .Ok(strings.Copy(end.Output))
+        const reason = cells.Strip(end.Errors)
+        .Err(engine.Failed(if reason != "" { reason } else { "cpak " + args.At(0) + " failed" }))
+    }
+
+    fn listApps(self) Result<cells.List<jsondoc.Node>, values.Fault> {
+        const printed = self.run(cells.TextsOf(["list", "--json"]), 60) else fault { return .Err(fault) }
+        const text = cells.Strip(printed)
+        if text == "" || text == "null" return .Ok(jsondoc.NewArray().GetElements())
+        const root = jsondoc.FromText(text) else fault { return .Err(fault) }
+        if root.GetNodeType() != jsondoc.NodeType.Array return .Err(engine.Failed("cpak list did not return a list"))
+        .Ok(root.GetArray().GetElements())
+    }
+
+    fn check(self) i32 {
+        const answer = jsondoc.NewObject()
+        var reason = ""
+        if self.cpak == "" { reason = tr("cpak is not installed") } else {
+            match self.listApps() {
+                Ok(_): {}
+                Err(fault): { reason = strings.Copy(fault.Message) }
+            }
+        }
+        answer.SetBooleanMember("available", reason == "")
+        if reason != "" { answer.SetStringMember("reason", reason) }
+        printJson(jsondoc.ObjectNode(answer))
+        0
+    }
+
+    fn backup(self, dir String) i32 {
+        if self.cpak == "" return fail(tr("cpak is not installed"))
+        const apps = self.listApps() else fault { return fail(fault.Message) }
+        const kept = jsondoc.NewArray()
+        for node in apps.Items() {
+            if node.GetNodeType() != jsondoc.NodeType.Object continue
+            const app = node.GetObject()
+            if app.GetBooleanMemberWithDefault("pulled_in", false) || textMember(app, "origin") == "" continue
+            const saved = jsondoc.NewObject()
+            for field in ["name", "origin", "branch", "release", "commit", "version", "cpak_id"] {
+                saved.SetStringMember(field, textMember(app, field))
+            }
+            kept.AddObjectElement(saved)
+        }
+        const text = jsondoc.ToString(jsondoc.ArrayNode(kept), true)
+        const written = values.WriteFile(under(dir, "apps.json"), values.OctetsOfText(text)) else fault { return fail(fault.Message) }
+        discard written
+        const answer = jsondoc.NewObject()
+        answer.SetArrayMember("roots", self.roots())
+        const exclusions = jsondoc.NewArray()
+        const prefix = if strings.EndsWith(self.home, "/") { strings.Copy(self.home) } else { self.home + "/" }
+        const root = self.installation()
+        if strings.StartsWith(root, prefix) { exclusions.AddStringElement("/" + cells.Substring(root, cells.Length(prefix), -1)) }
+        answer.SetArrayMember("home-exclusions", exclusions)
+        const warnings = jsondoc.NewArray()
+        const running = self.running()
+        if running > 0 {
+            warnings.AddStringElement(
+                i18n.Fill1(
+                    i18n.TrNIn(
+                            "singularity-backups",
+                            "%u app was running, its data may be saved in the middle of a change",
+                            "%u apps were running, their data may be saved in the middle of a change",
+                            running
+                        ),
+                    format.I32(running)
+                )
+            )
+        }
+        answer.SetArrayMember("warnings", warnings)
+        printJson(jsondoc.ObjectNode(answer))
+        0
+    }
+
+    fn running(self) i32 {
+        const printed = self.run(cells.TextsOf(["ps", "--json"]), 30) else { return 0 }
+        const root = jsondoc.FromText(printed) else { return 0 }
+        if root.GetNodeType() != jsondoc.NodeType.Array return 0
+        root.GetArray().GetElements().Size()
+    }
+
+    fn roots(self) jsondoc.Array {
+        const list = jsondoc.NewArray()
+        const store = self.storePath()
+        const config = under(self.home, ".config/cpak")
+        for name in ["application-data", "identities", "grants", "config", "services", "overrides", "addons"] {
+            const parent = if name == "overrides" || name == "addons" { strings.Copy(config) } else { strings.Copy(store) }
+            const path = under(parent, name)
+            if !values.IsDirectory(path) continue
+            const root = jsondoc.NewObject()
+            root.SetStringMember("name", name)
+            root.SetStringMember("path", path)
+            list.AddObjectElement(root)
+        }
+        list
+    }
+
+    fn restore(self, dir String) i32 {
+        if self.cpak == "" return fail(tr("cpak is not installed, so the apps cannot be reinstalled"))
+        const text = values.ReadFile(under(dir, "apps.json")) else fault { return fail(fault.Message) }
+        const saved = jsondoc.FromText(text.Text()) else fault { return fail(fault.Message) }
+        const apps = self.listApps() else fault { return fail(fault.Message) }
+        const present = cells.TextSet()
+        for node in apps.Items() { discard present.Add(identity(node.GetObject())) }
+        const installed = jsondoc.NewArray()
+        const failed = jsondoc.NewArray()
+        for node in saved.GetArray().GetElements().Items() {
+            const app = node.GetObject()
+            if present.Has(identity(app)) continue
+            match self.run(installArguments(app), 3600) {
+                Ok(_): installed.AddStringElement(textMember(app, "name"))
+                Err(fault): failed.AddStringElement(textMember(app, "name") + " (" + fault.Message + ")")
+            }
+        }
+        const answer = jsondoc.NewObject()
+        answer.SetArrayMember("installed", installed)
+        answer.SetArrayMember("failed", failed)
+        printJson(jsondoc.ObjectNode(answer))
+        0
+    }
+}
+
+fn tr(message String) String { i18n.TrIn("singularity-backups", message) }
+
+fn variable(name String) String { cells.OrEmpty(values.EnvironmentText(name)) }
+
+fn under(folder String, name String) String { values.JoinPath([strings.Copy(folder), strings.Copy(name)]) }
+
+fn fail(message String) i32 {
+    values.PrintError(message + "\n")
+    1
+}
+
+fn textMember(o jsondoc.Object, name String) String {
+    if !o.HasMember(name) || o.GetMember(name).GetValueKind() != jsondoc.ValueKind.Text return ""
+    o.GetStringMember(name)
+}
+
+/// What tells two installations of an app apart.
+fn identity(o jsondoc.Object) String {
+    textMember(o, "origin") + "|" + textMember(o, "branch") + "|" + textMember(o, "release") + "|" + textMember(o, "commit")
+}
+
+fn installArguments(app jsondoc.Object) cells.List<String> {
+    const args = cells.TextsOf(["install", "-y", textMember(app, "origin")])
+    for field in ["release", "commit", "branch"] {
+        const value = textMember(app, field)
+        if value == "" continue
+        args.Add("--" + field)
+        args.Add(value)
+        break
+    }
+    args
+}
+
+fn printJson(node jsondoc.Node) void { values.Print(jsondoc.ToString(node, true) + "\n") }
+
+fn newCpakSource() cpakSource {
+    const set = values.EnvironmentText("SINGULARITY_BACKUPS_HOME")
+    const home = match set {
+        Some(folder): strings.Copy(folder)
+        None: values.HomeDirectory()
+    }
+    var cpak = variable("SINGULARITY_BACKUPS_CPAK")
+    if cpak == "" { cpak = gio.FindProgramInPath("cpak") }
+    if cpak == "" {
+        const local = under(home, ".local/bin/cpak")
+        if values.IsExecutable(local) { cpak = local }
+    }
+    cpakSource { home = home cpak = cpak }
+}
+
+fn main(args [String]) i32 {
+    i18n.SetLocale("singularity-backups", i18n.ProgramLocaleDirectory())
+    const wanted = if len(args) > 1 { strings.Copy(args[1]) } else { "" }
+    const dir = if len(args) > 2 { strings.Copy(args[2]) } else { "" }
+    const plain = len(args) == 2 && wanted == "check"
+    if !plain && !(len(args) == 3 && (wanted == "backup" || wanted == "restore")) {
+        values.PrintError("usage: " + args[0] + " check | backup DIR | restore DIR\n")
+        return 2
+    }
+    engine.RunWork(
+        fn() i32 capture($wanted, $dir) {
+            const source = newCpakSource()
+            if wanted == "check" return source.check()
+            if wanted == "backup" return source.backup(dir)
+            source.restore(dir)
+        }
+    )
+}

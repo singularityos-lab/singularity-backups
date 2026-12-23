@@ -1,0 +1,11 @@
+format foundation.package/v1
+name singularity-backups-system-helper
+version 0.2.0
+language 1
+fcs strict
+target linux
+source src
+dependency backups.engine 0.2.0 path ../engine
+dependency sinty.cells 0.1.0 path ../../libsinty-own/repo/cells
+dependency sinty.values 0.1.0 path ../../libsinty-own/repo/values
+dependency sit.gio 1.0.0 path ../../libsinty-own/sit/foundation/gio

@@ -1,0 +1,263 @@
+package main
+
+import backups.engine as engine
+import sinty
+import sinty.appcore as appcore
+import sinty.cells
+import sinty.i18n
+import sinty.values
+import sit
+import std.format
+import std.text as strings
+import texts
+
+struct busyMark {
+    fn drop(&self) void { sinty.DaemonRelease() }
+}
+
+/// Keeps the program running while the mark is alive.
+fn newBusy() busyMark {
+    sinty.DaemonHold()
+    busyMark {}
+}
+
+fn table(name String) String { "<arg type='a{sv}' name='" + name + "' direction='out'/>" }
+
+fn tables(name String) String { "<arg type='aa{sv}' name='" + name + "' direction='out'/>" }
+
+fn input(kind String, name String) String { "<arg type='" + kind + "' name='" + name + "' direction='in'/>" }
+
+fn output(kind String) String { "<arg type='" + kind + "' name='result' direction='out'/>" }
+
+fn method(name String, arguments String) String { "<method name='" + name + "'>" + arguments + "</method>" }
+
+fn property(kind String, name String) String { "<property type='" + kind + "' name='" + name + "' access='read'/>" }
+
+fn daemonXml() String {
+    "<node><interface name='" + daemonInterface() + "'>" +
+        method("BackUpNow", "") +
+        method("Cancel", "") +
+        method("GetStatus", table("result")) +
+        method("ListSnapshots", tables("result")) +
+        method("ListDirectory", input("s", "snapshot") + input("s", "path") + tables("result")) +
+        method("GetFile", input("s", "snapshot") + input("s", "path") + output("s")) +
+        method("Versions", input("s", "path") + tables("result")) +
+        method("CheckRestore", input("s", "snapshot") + input("as", "paths") + input("s", "target") + output("as")) +
+        method("Restore", input("s", "snapshot") + input("as", "paths") + input("s", "target") + input("s", "policy") + output("as")) +
+        method("RestoreAll", input("s", "snapshot") + input("as", "providers")) +
+        method("Verify", input("s", "snapshot") + table("result")) +
+        method("DeleteSnapshot", input("s", "snapshot")) +
+        method("ListProviders", tables("result")) +
+        method("ListRemoteDestinations", tables("result")) +
+        method("InspectRemote", input("s", "plugin") + input("s", "target") + table("result")) +
+        method("Estimate", table("result")) +
+        method(
+            "SetRemoteDestination",
+            input("s", "plugin") + input("s", "target") + input("s", "name") + input("s", "repository") + input("s", "passphrase") + table("result")
+        ) +
+        method("ListDestinations", tables("result")) +
+        method("SetDestination", input("s", "kind") + input("s", "target") + input("s", "name") + input("b", "encrypted") + table("result")) +
+        method("ForgetDestination", "") +
+        method("PrepareDisk", input("s", "object_path") + input("s", "label") + input("s", "passphrase") + output("s")) +
+        method("RememberPassphrase", input("s", "uuid") + input("s", "passphrase") + output("b")) +
+        "<signal name='Progress'><arg type='d' name='fraction'/><arg type='s' name='phase'/><arg type='s' name='item'/></signal>" +
+        "<signal name='Finished'><arg type='s' name='snapshot'/></signal>" +
+        "<signal name='Failed'><arg type='s' name='message'/></signal>" +
+        "<signal name='SnapshotsChanged'/>" +
+        property("s", "State") +
+        property("d", "Fraction") +
+        property("s", "Phase") +
+        property("s", "CurrentItem") +
+        property("x", "LastBackup") +
+        property("x", "NextBackup") +
+        property("s", "LastError") +
+        property("b", "Configured") +
+        property("s", "DestinationName") +
+        "</interface></node>"
+}
+
+fn propertyNames() cells.List<String> {
+    cells.TextsOf(["State", "Fraction", "Phase", "CurrentItem", "LastBackup", "NextBackup", "LastError", "Configured", "DestinationName"])
+}
+
+fn nothing() appcore.Variant { appcore.VariantTuple(appcore.NewVariants()) }
+
+fn one(value appcore.Variant) appcore.Variant { appcore.VariantTuple(appcore.VariantsOf([value.Clone()])) }
+
+fn answered(done Result<void, values.Fault>) Result<appcore.Variant, values.Fault> {
+    match done {
+        Ok: .Ok(nothing())
+        Err(fault): .Err(fault.Clone())
+    }
+}
+
+fn returned(done Result<appcore.Variant, values.Fault>) Result<appcore.Variant, values.Fault> {
+    match done {
+        Ok(value): .Ok(one(value))
+        Err(fault): .Err(fault.Clone())
+    }
+}
+
+fn returnedText(done Result<String, values.Fault>) Result<appcore.Variant, values.Fault> {
+    match done {
+        Ok(value): .Ok(one(appcore.VariantString(value)))
+        Err(fault): .Err(fault.Clone())
+    }
+}
+
+fn returnedTexts(done Result<cells.List<String>, values.Fault>) Result<appcore.Variant, values.Fault> {
+    match done {
+        Ok(value): .Ok(one(appcore.VariantStrv(value)))
+        Err(fault): .Err(fault.Clone())
+    }
+}
+
+/// Runs a method of the interface; it can pause until the work is done.
+fn answer(serving DaemonService, method String, args appcore.Variant) Result<appcore.Variant, values.Fault> {
+    if method == "BackUpNow" return answered(serving.BackUpNow())
+    if method == "Cancel" {
+        serving.Cancel()
+        return .Ok(nothing())
+    }
+    if method == "GetStatus" return .Ok(one(serving.GetStatus()))
+    if method == "ListSnapshots" return returned(serving.ListSnapshots())
+    if method == "ListProviders" return .Ok(one(serving.ListProviders()))
+    if method == "ListRemoteDestinations" return .Ok(one(serving.ListRemoteDestinations()))
+    if method == "Estimate" return .Ok(one(serving.Estimate()))
+    if method == "ListDestinations" return .Ok(one(serving.ListDestinations()))
+    if method == "ForgetDestination" return answered(serving.ForgetDestination())
+    const first = args.GetChildValue(0).GetString()
+    if method == "Versions" return returned(serving.Versions(first))
+    if method == "Verify" return returned(serving.Verify(first))
+    if method == "DeleteSnapshot" return answered(serving.DeleteSnapshot(first))
+    const second = args.GetChildValue(1)
+    if method == "ListDirectory" return returned(serving.ListDirectory(first, second.GetString()))
+    if method == "GetFile" return returnedText(serving.GetFile(first, second.GetString()))
+    if method == "InspectRemote" return returned(serving.InspectRemote(first, second.GetString()))
+    if method == "RememberPassphrase" return .Ok(one(appcore.VariantBoolean(PassphrasesStore(first, second.GetString()))))
+    if method == "RestoreAll" return answered(serving.RestoreAll(first, second.GetStrv()))
+    const third = args.GetChildValue(2).GetString()
+    if method == "CheckRestore" return returnedTexts(serving.CheckRestore(second.GetStrv(), third))
+    if method == "PrepareDisk" return returnedText(serving.PrepareDisk(first, second.GetString(), third))
+    const fourth = args.GetChildValue(3)
+    if method == "Restore" return returnedTexts(serving.Restore(first, second.GetStrv(), third, fourth.GetString()))
+    if method == "SetDestination" return returned(serving.SetDestination(first, second.GetString(), third, fourth.GetBoolean()))
+    returned(serving.SetRemoteDestination(first, second.GetString(), third, fourth.GetString(), args.GetChildValue(4).GetString()))
+}
+
+fn errorNumber(fault values.Fault) i32 {
+    var number = 0
+    for name in ["UNAVAILABLE", "NOT_FOUND", "NO_SPACE", "BUSY", "CORRUPT", "FAILED", "CANCELLED", "UNSUPPORTED", "PASSPHRASE"] {
+        if engine.IsBackupError(fault, name) return number
+        number += 1
+    }
+    -1
+}
+
+/// The error name a caller gets, the one the bus library makes for errors without a name of their own.
+fn remoteErrorName(fault values.Fault) String {
+    const number = errorNumber(fault)
+    if number < 0 return sinty.BusErrorFailed()
+    "org.gtk.GDBus.UnmappedGError.Quark._singularity_2dbackups_2dbackup_2derror_2dquark.Code" + format.I32(number)
+}
+
+fn serveCall(serving DaemonService, call sinty.Invocation, args appcore.Variant) void {
+    if call.Interface == "org.freedesktop.DBus.Properties" {
+        if call.Method == "Get" {
+            const value = serving.Property(args.GetChildValue(1).GetString())
+            call.Return(appcore.SintyVariant(one(appcore.VariantVariant(value))))
+            return
+        }
+        if call.Method != "GetAll" {
+            call.FailPropertyNotWritable(args.GetChildValue(1).GetString())
+            return
+        }
+        const dict = appcore.NewVariantDict(appcore.NoVariant())
+        for name in propertyNames().Items() { dict.InsertValue(name, serving.Property(name)) }
+        call.Return(appcore.SintyVariant(one(dict.End())))
+        return
+    }
+    const busy = newBusy()
+    match answer(serving, call.Method, args) {
+        Ok(value): call.Return(appcore.SintyVariant(value))
+        Err(fault): call.Fail(remoteErrorName(fault), fault.Message)
+    }
+    discard busy
+}
+
+struct programState {
+    exported Option<own sinty.Export>
+    held bool
+}
+
+@threadlocal
+var program programState = programState { exported = .None held = false }
+
+fn setHeld(needed bool) void {
+    const before = program.Edit(
+        fn(&state programState) bool capture(needed) {
+            const held = state.held
+            state.held = needed
+            held
+        }
+    )
+    if needed && !before { sinty.DaemonHold() }
+    if !needed && before { sinty.DaemonRelease() }
+}
+
+fn openApp(bus appcore.BusLink) void {
+    const link = bus.Clone()
+    background(
+        fn() void capture($link) {
+            const data = appcore.NewVariantDict(appcore.NoVariant())
+            const sent = link.Call("dev.sinty.backups", "/dev/sinty/backups", "org.freedesktop.Application", "Activate", one(data.End()), "", 20000)
+            discard sent
+        }
+    )
+}
+
+fn configFiles() cells.List<String> {
+    const files = cells.TextsOf([
+        values.JoinPath([engine.DataFolder(), "singularity", "backups.conf"]),
+        values.JoinPath([engine.SystemConfigFolder(), "singularity", "backups.conf"])
+    ])
+    const extra = cells.OrEmpty(values.EnvironmentText("SINGULARITY_BACKUPS_CONFIG"))
+    if extra != "" { files.Add(extra) }
+    files
+}
+
+fn register(bus sinty.Bus) void {
+    const link = appcore.BusLinkOf(bus)
+    const opening = link.Clone()
+    const serving = NewDaemonService(link, configFiles(), engine.HelperProgram(), setHeld, fn() void capture($opening) { openApp(opening) })
+    const exported = bus.Export(
+        daemonObject(),
+        daemonXml(),
+        daemonInterface(),
+        fn(call sinty.Invocation, args sinty.Variant) void capture($serving) {
+            const target = serving.Clone()
+            const given = appcore.VariantFromSinty(args)
+            const waiting = call.Share()
+            background(fn() void capture($target, $given, $waiting) { serveCall(target, waiting, given) })
+        }
+    ) else problem {
+        values.Warn("Backups: " + problem)
+        return
+    }
+    var pending Option<own sinty.Export> = .Some($exported)
+    program.Edit(fn(&state programState) void capture(&pending) { state.exported = replace pending with .None })
+}
+
+fn main(args [String]) i32 {
+    i18n.SetLocale("singularity-backups", i18n.ProgramLocaleDirectory())
+    sit.SetProgramName("singularity-backups-daemon")
+    sinty.LowerProcessPriority()
+    var arguments = texts.NewList()
+    for argument in args { arguments.Append(strings.Copy(argument)) }
+    sinty.RunDaemon(
+        sinty.DaemonOptions { Identifier = "dev.sinty.backups.Daemon" IdleMs = 60000 Replaceable = true },
+        arguments,
+        register,
+        fn() void {}
+    )
+}

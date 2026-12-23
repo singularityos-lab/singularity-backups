@@ -1,0 +1,453 @@
+package main
+
+import backups.engine as engine
+import sinty.appcore as appcore
+import sinty.cells
+import sinty.disks
+import sinty.fibers
+import sinty.values
+import sit.gio
+import std.text as strings
+
+fn cloudFilesystem() String { "fuse.singularity-cloud" }
+
+fn blockIface() String { "org.freedesktop.UDisks2.Block" }
+
+fn driveIface() String { "org.freedesktop.UDisks2.Drive" }
+
+fn filesystemIface() String { "org.freedesktop.UDisks2.Filesystem" }
+
+fn encryptedIface() String { "org.freedesktop.UDisks2.Encrypted" }
+
+fn partitionTableIface() String { "org.freedesktop.UDisks2.PartitionTable" }
+
+fn networkTypes() cells.List<String> {
+    cells.TextsOf(["cifs", "smb3", "smbfs", "nfs", "nfs4", "fuse.sshfs", "sshfs", "davfs", "fuse.davfs2", "9p", "fuse.rclone"])
+}
+
+fn systemMounts() cells.List<String> { cells.TextsOf(["/", "/boot", "/boot/efi", "/efi", "/usr", "/var", "/home", "/sysroot"]) }
+
+/// A place that can keep backups.
+struct Destination {
+    Kind String
+    Identifier String
+    Name String
+    Device String
+    ObjectPath String
+    MountPoint String
+    Fstype String
+    Size u64
+    Free u64
+    Encrypted bool
+    Locked bool
+    Removable bool
+    HasBackups bool
+
+    fn Clone(self) Destination {
+        Destination {
+            Kind = strings.Copy(self.Kind)
+            Identifier = strings.Copy(self.Identifier)
+            Name = strings.Copy(self.Name)
+            Device = strings.Copy(self.Device)
+            ObjectPath = strings.Copy(self.ObjectPath)
+            MountPoint = strings.Copy(self.MountPoint)
+            Fstype = strings.Copy(self.Fstype)
+            Size = self.Size
+            Free = self.Free
+            Encrypted = self.Encrypted
+            Locked = self.Locked
+            Removable = self.Removable
+            HasBackups = self.HasBackups
+        }
+    }
+
+    fn SupportsLinks(self) bool { !cells.TextsOf(["vfat", "exfat", "msdos", "iso9660", "udf", cloudFilesystem()]).Contains(self.Fstype) }
+
+    fn CanHoldBackups(self) bool { self.Fstype != "iso9660" && self.Fstype != "udf" }
+
+    fn ToVariant(self) appcore.Variant {
+        const b = appcore.NewVariantDict(appcore.NoVariant())
+        b.InsertValue("kind", appcore.VariantString(self.Kind))
+        b.InsertValue("id", appcore.VariantString(self.Identifier))
+        b.InsertValue("name", appcore.VariantString(self.Name))
+        b.InsertValue("device", appcore.VariantString(self.Device))
+        b.InsertValue("object", appcore.VariantString(self.ObjectPath))
+        b.InsertValue("mount-point", appcore.VariantString(self.MountPoint))
+        b.InsertValue("fstype", appcore.VariantString(self.Fstype))
+        b.InsertValue("size", appcore.VariantUint64(self.Size))
+        b.InsertValue("free", appcore.VariantUint64(self.Free))
+        b.InsertValue("encrypted", appcore.VariantBoolean(self.Encrypted))
+        b.InsertValue("locked", appcore.VariantBoolean(self.Locked))
+        b.InsertValue("removable", appcore.VariantBoolean(self.Removable))
+        b.InsertValue("has-backups", appcore.VariantBoolean(self.HasBackups))
+        b.InsertValue("supports-links", appcore.VariantBoolean(self.SupportsLinks()))
+        b.InsertValue("can-hold-backups", appcore.VariantBoolean(self.CanHoldBackups()))
+        b.End()
+    }
+}
+
+fn newDestination(kind String) Destination {
+    Destination {
+        Kind = strings.Copy(kind)
+        Identifier = ""
+        Name = ""
+        Device = ""
+        ObjectPath = ""
+        MountPoint = ""
+        Fstype = ""
+        Size = 0
+        Free = 0
+        Encrypted = false
+        Locked = false
+        Removable = false
+        HasBackups = false
+    }
+}
+
+fn newDestinations() cells.List<Destination> {
+    cells.NewList<Destination>(
+        fn(item Destination) Destination { item.Clone() },
+        fn(first Destination, second Destination) bool { first.ObjectPath == second.ObjectPath && first.MountPoint == second.MountPoint }
+    )
+}
+
+struct mountLine {
+    device String
+    folder String
+    kind String
+}
+
+/// Reads the mount table; the names have their escapes resolved.
+fn mountLines() cells.List<mountLine> {
+    const lines = cells.NewList<mountLine>(
+        fn(line mountLine) mountLine {
+            mountLine { device = strings.Copy(line.device) folder = strings.Copy(line.folder) kind = strings.Copy(line.kind) }
+        },
+        fn(first mountLine, second mountLine) bool { first.folder == second.folder }
+    )
+    const data = values.ReadFile("/proc/self/mounts") else { return lines }
+    for line in cells.Split(data.Text(), "\n", 0).Items() {
+        const parts = cells.Split(line, " ", 0)
+        if parts.Size() < 3 continue
+        lines.Add(mountLine { device = values.Unescaped(parts.At(0)) folder = values.Unescaped(parts.At(1)) kind = parts.At(2) })
+    }
+    lines
+}
+
+fn withSpace($place Destination) Destination {
+    var filled = place
+    if filled.MountPoint == "" return filled
+    var available u64 = 0
+    var capacity u64 = 0
+    if !engine.SpaceOn(filled.MountPoint, &available, &capacity) return filled
+    filled.Free = available
+    if filled.Size == 0 { filled.Size = capacity }
+    filled
+}
+
+/// The folder where the online accounts are mounted.
+fn cloudFolder() String { values.JoinPath([values.HomeDirectory(), "Cloud"]) }
+
+fn listNetworkMounts() cells.List<Destination> {
+    const list = newDestinations()
+    const network = networkTypes()
+    for line in mountLines().Items() {
+        if !network.Contains(line.kind) continue
+        var place = newDestination("network")
+        place.MountPoint = strings.Copy(line.folder)
+        place.Identifier = strings.Copy(line.folder)
+        place.Fstype = strings.Copy(line.kind)
+        place.Name = values.BaseName(line.folder) + " (" + line.device + ")"
+        list.Add(withSpace($place))
+    }
+    const runtime = cells.OrEmpty(values.EnvironmentText("XDG_RUNTIME_DIR"))
+    const gvfs = values.JoinPath([if runtime != "" { runtime } else { values.UserCacheDirectory() }, "gvfs"])
+    const names = values.ListDirectory(gvfs) else { return list }
+    for name in names.Items() {
+        var place = newDestination("network")
+        place.MountPoint = values.JoinPath([strings.Copy(gvfs), strings.Copy(name)])
+        place.Identifier = strings.Copy(place.MountPoint)
+        place.Fstype = "gvfs"
+        place.Name = strings.Copy(name)
+        list.Add(withSpace($place))
+    }
+    list
+}
+
+fn listCloudDrives() cells.List<Destination> {
+    const list = newDestinations()
+    const folder = cloudFolder()
+    const names = values.ListDirectory(folder) else { return list }
+    const mounts = cells.TextTable()
+    for line in mountLines().Items() { mounts.Set(strings.Copy(line.folder), strings.Copy(line.kind)) }
+    for name in names.Items() {
+        const path = values.JoinPath([strings.Copy(folder), strings.Copy(name)])
+        const real = engine.RealPath(path) else { continue }
+        if cells.OrEmpty(mounts.Get(real)) != cloudFilesystem() continue
+        var place = newDestination("cloud")
+        place.MountPoint = strings.Copy(path)
+        place.Identifier = path
+        place.Fstype = cloudFilesystem()
+        place.Name = strings.Copy(name)
+        list.Add(withSpace($place))
+    }
+    list.Sort(fn(first Destination, second Destination) i32 { cells.CompareTexts(first.Name, second.Name) })
+    list
+}
+
+/// Starts the program that mounts the online accounts and waits up to ten seconds for a folder.
+fn startCloudMount(path String) void {
+    const bus = appcore.SessionLink() else { return }
+    const arguments = appcore.VariantTuple(appcore.VariantsOf([appcore.VariantString("dev.sinty.CloudMount"), appcore.VariantUint32(0)]))
+    if bus.Call("org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus", "StartServiceByName", arguments, "", 10000).IsErr() return
+    for _ in range(0, 50, 1) {
+        if values.IsDirectory(path) return
+        fibers.Sleep(200)
+    }
+}
+
+fn blockText(o disks.UObject, property String) String { o.Str(blockIface(), property) }
+
+/// The mounted folders of an object, none when it holds no file system.
+fn mountPointsOf(o disks.UObject) cells.List<String> {
+    if !o.Has(filesystemIface()) return cells.Texts()
+    o.MountPoints()
+}
+
+struct destinationsData {
+    client disks.UDisksClient
+    repositoryName String
+}
+
+/// The places backups can go to, and what it takes to reach them.
+struct Destinations implements cells.Handle<Destinations> {
+    cell cells.Cell<destinationsData>
+
+    fn Clone(self) Destinations { Destinations { cell = self.cell.Clone() } }
+
+    fn Same(self, other Destinations) bool { self.cell.Same(other.cell) }
+
+    fn client(self) disks.UDisksClient { cells.Read(self.cell, fn(data destinationsData) disks.UDisksClient { data.client.Clone() }) }
+
+    fn RepositoryName(self) String { cells.Read(self.cell, fn(data destinationsData) String { strings.Copy(data.repositoryName) }) }
+
+    fn ConnectUdisks(self, $changed fn() void) void {
+        const client = disks.CreateUDisksClient() else { return }
+        if !client.Available() return
+        self.cell.Edit(fn(&data destinationsData) void capture(client) { data.client = client.Clone() })
+        discard client.OnChanged($changed)
+    }
+
+    fn cleartextOf(self, crypto disks.UObject) disks.UObject {
+        const wanted = crypto.Path()
+        for o in self.client().All().Items() {
+            if blockText(o, "CryptoBackingDevice") == wanted return o.Clone()
+        }
+        disks.NoUObject()
+    }
+
+    fn findByPath(self, path String) disks.UObject {
+        const client = self.client()
+        if client.IsNull() return disks.NoUObject()
+        client.Lookup(.Some(strings.Copy(path)))
+    }
+
+    fn RepositoryIn(self, base String) String { values.JoinPath([strings.Copy(base), self.RepositoryName(), engine.OwnRepository()]) }
+
+    /// Tells whether a mounted place already has backups of any computer.
+    fn HoldsBackups(self, mountPoint String) bool {
+        if mountPoint == "" return false
+        values.IsDirectory(values.JoinPath([strings.Copy(mountPoint), self.RepositoryName()]))
+    }
+
+    fn ListDisks(self) cells.List<Destination> {
+        const list = newDestinations()
+        const client = self.client()
+        if client.IsNull() return list
+        for o in client.All().Items() {
+            const place = self.diskOf(o) else { continue }
+            list.Add(place)
+        }
+        list.Sort(
+            fn(first Destination, second Destination) i32 {
+                if first.Removable != second.Removable { return if first.Removable { -1 } else { 1 } }
+                cells.CompareTexts(first.Name, second.Name)
+            }
+        )
+        list
+    }
+
+    fn diskOf(self, o disks.UObject) Option<Destination> {
+        if !o.Has(blockIface()) return .None
+        const encrypted = o.Has(encryptedIface())
+        if !o.Has(filesystemIface()) && !encrypted return .None
+        const backing = blockText(o, "CryptoBackingDevice")
+        if backing != "/" && backing != "" return .None
+        if o.Flag(blockIface(), "HintSystem") && !o.Flag(blockIface(), "HintAuto") return .None
+        if o.Flag(blockIface(), "HintIgnore") return .None
+        var place = newDestination("disk")
+        place.ObjectPath = o.Path()
+        place.Device = blockText(o, "PreferredDevice")
+        if place.Device == "" { place.Device = blockText(o, "Device") }
+        place.Identifier = blockText(o, "IdUUID")
+        place.Size = o.U64(blockIface(), "Size")
+        place.Encrypted = encrypted
+        var target = o.Clone()
+        if encrypted {
+            const clear = self.cleartextOf(o)
+            place.Locked = clear.IsNull()
+            if !clear.IsNull() { target = clear }
+        }
+        place.Fstype = blockText(target, "IdType")
+        var label = blockText(target, "IdLabel")
+        if label == "" { label = blockText(o, "IdLabel") }
+        const mounts = mountPointsOf(target)
+        const reserved = systemMounts()
+        for mount in mounts.Items() {
+            if reserved.Contains(mount) return .None
+        }
+        if !mounts.IsEmpty() { place.MountPoint = mounts.At(0) }
+        const drive = self.findByPath(blockText(o, "Drive"))
+        if !drive.IsNull() {
+            place.Removable = drive.Flag(driveIface(), "Removable") || drive.Flag(driveIface(), "MediaRemovable") ||
+                drive.Str(driveIface(), "ConnectionBus") == "usb"
+            if label == "" { label = driveLabel(cells.Strip(drive.Str(driveIface(), "Vendor")), cells.Strip(drive.Str(driveIface(), "Model"))) }
+        }
+        place.Name = if label != "" { label } else { gio.FormatSize(place.Size) + " " + tr("Disk") }
+        place.HasBackups = self.HoldsBackups(place.MountPoint)
+        .Some(withSpace($place))
+    }
+
+    fn mountForUuid(self, uuid String) Option<String> {
+        if uuid == "" return .None
+        for place in self.ListDisks().Items() {
+            if place.Identifier == uuid && place.MountPoint != "" return .Some(strings.Copy(place.MountPoint))
+        }
+        const link = values.JoinPath(["/dev/disk/by-uuid", strings.Copy(uuid)])
+        const wanted = engine.RealPath(link) else { return .None }
+        for line in mountLines().Items() {
+            const device = engine.RealPath(line.device) else { continue }
+            if device == wanted return .Some(strings.Copy(line.folder))
+        }
+        .None
+    }
+
+    fn DiskForUuid(self, uuid String) Option<Destination> {
+        for place in self.ListDisks().Items() {
+            if place.Identifier == uuid return .Some(place.Clone())
+        }
+        .None
+    }
+
+    fn unlocked(self, o disks.UObject, passphrase Option<String>) Result<disks.UObject, values.Fault> {
+        const open = self.cleartextOf(o)
+        if !open.IsNull() return .Ok(open)
+        const secret = cells.CopyOption(passphrase) else { return .Err(engine.Unavailable(tr("The backup disk is locked"))) }
+        const arguments = appcore.VariantTuple(appcore.VariantsOf([appcore.VariantString(secret), disks.EmptyOptions()]))
+        const reply = o.Call(encryptedIface(), "Unlock", arguments, 60000) else fault { return .Err(fault) }
+        const path = reply.GetChildValue(0).GetString()
+        for _ in range(0, 50, 1) {
+            if !self.findByPath(path).IsNull() break
+            fibers.Sleep(100)
+        }
+        const clear = self.findByPath(path)
+        if clear.IsNull() return .Err(engine.Unavailable(tr("The backup disk could not be unlocked")))
+        .Ok(clear)
+    }
+
+    /// Mounts a disk when it is not mounted yet and returns its folder.
+    fn MountDisk(self, uuid String, passphrase Option<String>) Result<String, values.Fault> {
+        const existing = self.mountForUuid(uuid)
+        match existing {
+            Some(folder): { return .Ok(strings.Copy(folder)) }
+            None: {}
+        }
+        const place = self.DiskForUuid(uuid) else { return .Err(engine.Unavailable(tr("The backup disk is not connected"))) }
+        var target = self.findByPath(place.ObjectPath)
+        if place.Encrypted {
+            const clear = self.unlocked(target, passphrase) else fault { return .Err(fault) }
+            target = clear
+        }
+        for _ in range(0, 50, 1) {
+            if target.Has(filesystemIface()) break
+            fibers.Sleep(100)
+        }
+        if !target.Has(filesystemIface()) return .Err(engine.Unavailable(tr("The backup disk has no file system")))
+        const reply = target.Call(filesystemIface(), "Mount", optionsOnly(), 60000) else fault { return .Err(fault) }
+        .Ok(reply.GetChildValue(0).GetString())
+    }
+
+    /// Erases a whole disk and makes one file system on it. Returns the identifier of the new disk.
+    fn PrepareDisk(self, objectPath String, label String, passphrase Option<String>) Result<String, values.Fault> {
+        const client = self.client()
+        if client.IsNull() return .Err(engine.Unavailable(tr("Disks cannot be managed on this system")))
+        const o = self.findByPath(objectPath)
+        if o.IsNull() return .Err(engine.NotFound(tr("The disk is no longer connected")))
+        const drivePath = blockText(o, "Drive")
+        var whole = o.Clone()
+        for b in client.All().Items() {
+            if !b.Has(blockIface()) || blockText(b, "Drive") != drivePath || drivePath == "/" continue
+            if b.Has("org.freedesktop.UDisks2.Partition") continue
+            whole = b.Clone()
+        }
+        for b in client.All().Items() {
+            if !b.Has(blockIface()) || blockText(b, "Drive") != drivePath continue
+            if mountPointsOf(b).IsEmpty() continue
+            const unmounted = b.Call(filesystemIface(), "Unmount", optionsOnly(), 60000) else fault { return .Err(fault) }
+            discard unmounted
+        }
+        const format = appcore.VariantTuple(appcore.VariantsOf([appcore.VariantString("gpt"), disks.EmptyOptions()]))
+        const formatted = whole.Call(blockIface(), "Format", format, 600000) else fault { return .Err(fault) }
+        discard formatted
+        for _ in range(0, 100, 1) {
+            if whole.Has(partitionTableIface()) break
+            fibers.Sleep(100)
+        }
+        if !whole.Has(partitionTableIface()) return .Err(engine.Failed(tr("Couldn't prepare the disk")))
+        const options = appcore.NewVariantDict(appcore.NoVariant())
+        options.InsertValue("label", appcore.VariantString(label))
+        const secret = cells.OrEmpty(passphrase)
+        if secret != "" {
+            options.InsertValue("encrypt.passphrase", appcore.VariantString(secret))
+            options.InsertValue("encrypt.type", appcore.VariantString("luks2"))
+        }
+        const arguments = appcore.VariantTuple(
+            appcore.VariantsOf([
+                appcore.VariantUint64(1048576),
+                appcore.VariantUint64(0),
+                appcore.VariantString(""),
+                appcore.VariantString(label),
+                disks.EmptyOptions(),
+                appcore.VariantString("ext4"),
+                options.End()
+            ])
+        )
+        const reply = whole.Call(partitionTableIface(), "CreatePartitionAndFormat", arguments, 600000) else fault { return .Err(fault) }
+        const created = reply.GetChildValue(0).GetString()
+        for _ in range(0, 100, 1) {
+            const made = self.findByPath(created)
+            if !made.IsNull() {
+                const uuid = blockText(made, "IdUUID")
+                if uuid != "" return .Ok(uuid)
+            }
+            fibers.Sleep(100)
+        }
+        .Err(engine.Failed(tr("Couldn't prepare the disk")))
+    }
+}
+
+fn optionsOnly() appcore.Variant { appcore.VariantTuple(appcore.VariantsOf([disks.EmptyOptions()])) }
+
+fn driveLabel(vendor String, model String) String {
+    if model == "" return strings.Copy(vendor)
+    if vendor != "" && !strings.StartsWith(model, vendor) return vendor + " " + model
+    strings.Copy(model)
+}
+
+fn NewDestinations(repositoryName String) Destinations {
+    Destinations {
+        cell = cells.NewCell<destinationsData>(
+            destinationsData { client = disks.NoUDisksClient() repositoryName = strings.Copy(repositoryName) }
+        )
+    }
+}

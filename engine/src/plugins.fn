@@ -81,6 +81,25 @@ fn PluginManifestProtocol() i32 { 1 }
 
 fn NoPluginManifest() PluginManifest { PluginManifest { kind = PluginKind.Source file = "" cell = cells.NullCell<pluginManifestData>() } }
 
+/// Describes a plugin without a file, for a program known by its path.
+fn NewPluginManifest(kind PluginKind, id String, name String, exec String) PluginManifest {
+    PluginManifest {
+        kind = kind
+        file = ""
+        cell = cells.NewCell<pluginManifestData>(
+            pluginManifestData {
+                id = strings.Copy(id)
+                name = strings.Copy(name)
+                description = ""
+                iconName = ""
+                exec = strings.Copy(exec)
+                tryExec = ""
+                userInstalled = false
+            }
+        )
+    }
+}
+
 fn textOf(kf platform.KeyFile, group String, key String) Result<String, values.Fault> {
     if !kf.HasKey(group, key) return .Ok("")
     const value = kf.GetString(group, key) else fault { return .Err(fault) }
@@ -161,7 +180,7 @@ fn PluginRunnerRun(
 ) Result<String, values.Fault> {
     const name = values.BaseName(argv.At(0))
     const limit = newDeadline(seconds, cancellable)
-    const ended = runProgram(argv, true, true, env, limit.stop)
+    const ended = RunProgram(argv, true, true, env, limit.stop)
     limit.End()
     const end = ended else fault {
         if !isCancelledFault(fault) return .Err(fault)

@@ -1,0 +1,178 @@
+package backups.engine
+
+import sinty.cells
+import sinty.fibers
+import sinty.platform
+import sinty.streams
+import sinty.values
+import std.text as strings
+
+/// Runs a test in a fiber, where waits and timeouts work.
+fn inFiber($work fn() void) void {
+    const inner = cells.NewCell<jobData>(jobData { run = work })
+    const done = fibers.Await<bool>(
+        fn(answer fibers.Answer<bool>) void capture($inner) {
+            const answered = answer.Clone()
+            fibers.Start(
+                fn() void capture($inner, $answered) {
+                    inner.With(fn(data jobData) void { runJob(data.run) })
+                    answered.Give(true)
+                }
+            )
+        }
+    )
+    expect(done)
+}
+
+struct jobData {
+    run fn() void
+}
+
+fn runJob(run fn() void) void { run() }
+
+fn base() String {
+    const place = joined(values.TemporaryDirectory(), "backups-tests")
+    discard makeFolders(place, 448)
+    place
+}
+
+fn makeDir(name String) String {
+    const place = joined(base(), name + "-" + values.NewUuid())
+    expect(makeFolders(place, 448) == 0)
+    place
+}
+
+fn putFile(path String, content String) void {
+    discard makeFolders(values.DirectoryName(path), 493)
+    const tmp = path + ".new"
+    expect(writeText(tmp, content))
+    setMode(tmp, 420)
+    expect(moveFile(tmp, path) == 0)
+}
+
+fn putProgram(path String, content String) void {
+    putFile(path, content)
+    setMode(path, 493)
+}
+
+fn getFile(path String) String {
+    const data = values.ReadFile(path) else fault { panic(fault.Message) }
+    data.Text()
+}
+
+fn infoOf(path String) pathInfo { quietInfo(path) else { panic("missing " + path) } }
+
+fn sha(text String) String { platform.ComputeForText(platform.ChecksumType.Sha256, text) }
+
+fn shaOf(path String) String { digestOf(path) else fault { panic(fault.Message) } }
+
+fn listOf(values [String]) cells.List<String> { cells.TextsOf(values) }
+
+/// Lets a second pass, so that the next backup gets another name.
+fn nextSecond() void { fibers.Sleep(1100) }
+
+fn done(result Result<void, values.Fault>) void {
+    match result {
+        Ok: {}
+        Err(fault): panic(fault.Message)
+    }
+}
+
+fn failsWith(result Result<void, values.Fault>, code String) bool {
+    match result {
+        Ok: false
+        Err(fault): IsBackupError(fault, code)
+    }
+}
+
+fn quiet() ProgressFunc {
+    NewProgressFunc(
+        fn(share f64, phase String, item String) void {
+            discard phase
+            discard item
+            expect(share >= 0.0 && share <= 1.0)
+        }
+    )
+}
+
+struct fixture {
+    home String
+    repo String
+    backend LocalBackend
+    plan BackupPlan
+
+    fn roots(self) cells.List<SourceRoot> { rootsOf(self.plan, self.repo, .Some(strings.Copy(self.repo))) }
+
+    fn backup(self) SnapshotInfo { self.backupAs("") }
+
+    fn backupAs(self, label String) SnapshotInfo {
+        self.plan.SetLabel(label)
+        self.backend.CreateSnapshot(self.plan, self.roots(), never(), quiet()) else fault { panic(fault.Message) }
+    }
+
+    fn tree(self, s SnapshotInfo, rel String) String {
+        joined(joined(joined3(self.repo, "snapshots", s.IdValue()), "tree/userdata"), rel)
+    }
+
+    fn snapshots(self) cells.List<SnapshotInfo> { self.backend.ListSnapshots() else fault { panic(fault.Message) } }
+
+    fn verify(self, s SnapshotInfo) VerifyResult { self.backend.Verify(s.IdValue(), never(), NoProgressFunc()) else fault { panic(fault.Message) } }
+
+    fn list(self, s SnapshotInfo, path String) cells.List<Entry> { self.backend.ListDirectory(s.IdValue(), path) else fault { panic(fault.Message) } }
+
+    fn lookup(self, s SnapshotInfo, path String) Entry { self.backend.Lookup(s.IdValue(), path) else fault { panic(fault.Message) } }
+}
+
+fn rootsOf(plan BackupPlan, staging String, repository Option<String>) cells.List<SourceRoot> {
+    const roots = cells.Handles<SourceRoot>()
+    const root = NewUserDataProvider().Prepare(plan, staging, repository) else fault { panic(fault.Message) }
+    roots.Add(root)
+    roots
+}
+
+fn planFor(home String) BackupPlan {
+    const plan = NewBackupPlan()
+    plan.SetSourceHome(home)
+    plan.SetExclusions(ExclusionsDefaults())
+    plan.SetHost("test")
+    plan
+}
+
+fn newFixture(store String) fixture {
+    discard platform.SetEnvironment("XDG_CACHE_HOME", joined(base(), "cache"), true)
+    const home = makeDir("home")
+    const repo = makeDir("repo")
+    putFile(home + "/Documents/report.txt", "first draft")
+    putFile(home + "/Documents/notes.md", "# notes")
+    putFile(home + "/Pictures/cat.txt", "meow")
+    putFile(home + "/.cache/junk.bin", "cache")
+    putFile(home + "/Downloads/big.part", "partial")
+    expect(makeSymlink("Documents/report.txt", home + "/latest-report") == 0)
+    const backend = NewLocalBackend()
+    backend.SetRequestedStore(store)
+    done(backend.Open(repo))
+    fixture { plan = planFor(home) home = home repo = repo backend = backend }
+}
+
+fn findEntry(list cells.List<Entry>, name String) Entry {
+    for e in list.Items() {
+        if e.Name() == name return e
+    }
+    NoEntry()
+}
+
+fn changeOf(list cells.List<Entry>, name String) Change { findEntry(list, name).Change() }
+
+fn objectFile(repo String, digest String) String { joined3(repo, "objects", joined(cells.Substring(digest, 0, 2), digest)) }
+
+fn countObjects(repo String) i32 {
+    var count = 0
+    const top = joined(repo, "objects")
+    for b in folderNames(top).Items() {
+        if !startsWith(b, ".") { count = count + folderNames(joined(top, b)).Size() }
+    }
+    count
+}
+
+/// The path of a helper program next to the tests.
+fn helperPath(name String) String { joined3(platform.CurrentDirectory(), "tests", name) }
