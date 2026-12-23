@@ -1,0 +1,301 @@
+package main
+
+import sinty.appcore
+import sinty.cells
+import sinty.platform
+import sinty.values
+import sit
+import sit.gio
+import std.text as strings
+
+struct snapshotItemData {
+    id String
+    created i64
+    live bool
+    hasVersion bool
+    addedBytes u64
+    warnings cells.List<String>
+    providers cells.List<String>
+    image Option<sit.Paintable>
+    imagePath String
+}
+
+struct SnapshotItem implements cells.Handle<SnapshotItem> {
+    cell cells.Cell<snapshotItemData>
+
+    fn Clone(self) SnapshotItem { SnapshotItem { cell = self.cell.Clone() } }
+
+    fn Same(self, other SnapshotItem) bool { self.cell.Same(other.cell) }
+
+    fn IsNull(self) bool { self.cell.IsNull() }
+
+    fn Id(self) u64 { self.cell.Id() }
+
+    fn IdValue(self) String { cells.Read(self.cell, fn(data snapshotItemData) String { strings.Copy(data.id) }) }
+
+    fn SetIdValue(self, value String) void { self.cell.Edit(fn(&data snapshotItemData) void capture(value) { data.id = strings.Copy(value) }) }
+
+    fn Created(self) i64 { cells.Read(self.cell, fn(data snapshotItemData) i64 { data.created }) }
+
+    fn SetCreated(self, value i64) void { self.cell.Edit(fn(&data snapshotItemData) void capture(value) { data.created = value }) }
+
+    fn Live(self) bool { cells.Read(self.cell, fn(data snapshotItemData) bool { data.live }) }
+
+    fn SetLive(self, value bool) void { self.cell.Edit(fn(&data snapshotItemData) void capture(value) { data.live = value }) }
+
+    fn HasVersion(self) bool { cells.Read(self.cell, fn(data snapshotItemData) bool { data.hasVersion }) }
+
+    fn SetHasVersion(self, value bool) void { self.cell.Edit(fn(&data snapshotItemData) void capture(value) { data.hasVersion = value }) }
+
+    fn AddedBytes(self) u64 { cells.Read(self.cell, fn(data snapshotItemData) u64 { data.addedBytes }) }
+
+    fn SetAddedBytes(self, value u64) void { self.cell.Edit(fn(&data snapshotItemData) void capture(value) { data.addedBytes = value }) }
+
+    fn Warnings(self) cells.List<String> { cells.Read(self.cell, fn(data snapshotItemData) cells.List<String> { data.warnings.Clone() }) }
+
+    fn SetWarnings(self, value cells.List<String>) void { self.cell.Edit(fn(&data snapshotItemData) void capture(value) { data.warnings = value.Clone() }) }
+
+    fn Providers(self) cells.List<String> { cells.Read(self.cell, fn(data snapshotItemData) cells.List<String> { data.providers.Clone() }) }
+
+    fn SetProviders(self, value cells.List<String>) void { self.cell.Edit(fn(&data snapshotItemData) void capture(value) { data.providers = value.Clone() }) }
+
+    fn Image(self) Option<sit.Paintable> { cells.Read(self.cell, fn(data snapshotItemData) Option<sit.Paintable> { data.image }) }
+
+    fn SetImage(self, value Option<sit.Paintable>) void { self.cell.Edit(fn(&data snapshotItemData) void capture(value) { data.image = value }) }
+
+    fn ImagePath(self) String { cells.Read(self.cell, fn(data snapshotItemData) String { strings.Copy(data.imagePath) }) }
+
+    fn SetImagePath(self, value String) void { self.cell.Edit(fn(&data snapshotItemData) void capture(value) { data.imagePath = strings.Copy(value) }) }
+
+    fn Title(self) String {
+        if self.Live() return tr("Today (Now)")
+        const dt = platform.DateTimeFromUnixLocal(self.Created())
+        const now = platform.DateTimeNowLocal()
+        const time = dt.Format("%H:%M")
+        if dt.GetYear() == now.GetYear() && dt.GetDayOfYear() == now.GetDayOfYear() return fill("Today, %s", time)
+        const yesterday = now.AddDays(-1)
+        if dt.GetYear() == yesterday.GetYear() && dt.GetDayOfYear() == yesterday.GetDayOfYear() return fill("Yesterday, %s", time)
+        if dt.GetYear() == now.GetYear() return values.Replaced(dt.Format("%A %e %B"), "  ", " ") + ", " + time
+        return cells.Strip(dt.Format("%e %B %Y")) + ", " + time
+    }
+
+    fn ShortTitle(self) String {
+        if self.Live() return tr("Now")
+        const dt = platform.DateTimeFromUnixLocal(self.Created())
+        const now = platform.DateTimeNowLocal()
+        if dt.GetYear() == now.GetYear() && dt.GetDayOfYear() == now.GetDayOfYear() return dt.Format("%H:%M")
+        if dt.GetYear() == now.GetYear() return cells.Strip(dt.Format("%e %b"))
+        return dt.Format("%b %Y")
+    }
+
+    fn DayKey(self) String {
+        return platform.DateTimeFromUnixLocal(self.Created()).Format("%Y-%j")
+    }
+}
+
+fn NoSnapshotItem() SnapshotItem { SnapshotItem { cell = cells.NullCell<snapshotItemData>() } }
+
+fn snapshotItemFields() snapshotItemData {
+
+    snapshotItemData {
+        id = ""
+        created = 0
+        live = false
+        hasVersion = false
+        addedBytes = 0
+        warnings = cells.Texts()
+        providers = cells.Texts()
+        image = .None
+        imagePath = ""
+    }
+}
+
+fn freshSnapshotItem() SnapshotItem {
+
+    SnapshotItem { cell = cells.NewCell(snapshotItemFields()) }
+}
+
+fn NewSnapshotItemNow() SnapshotItem {
+    const made = freshSnapshotItem()
+    made.SetLive(true)
+    made.SetCreated(platform.DateTimeNowUtc().ToUnix())
+    made
+}
+
+fn NewSnapshotItemFromTable(t cells.Map<String, appcore.Variant>) SnapshotItem {
+    const made = freshSnapshotItem()
+    made.SetIdValue(GetStr(t, "id", ""))
+    made.SetCreated(GetInt(t, "created", 0))
+    made.SetAddedBytes(GetU64(t, "added-bytes"))
+    made.SetWarnings(GetStrv(t, "warnings"))
+    made.SetProviders(GetStrv(t, "providers"))
+    made
+}
+
+fn NewSnapshotItem() SnapshotItem {
+    const made = freshSnapshotItem()
+    made
+}
+
+struct entryItemData {
+    path String
+    name String
+    kind String
+    size u64
+    mtime i64
+    change String
+    origin String
+    contentType String
+}
+
+struct EntryItem implements cells.Handle<EntryItem> {
+    cell cells.Cell<entryItemData>
+
+    fn Clone(self) EntryItem { EntryItem { cell = self.cell.Clone() } }
+
+    fn Same(self, other EntryItem) bool { self.cell.Same(other.cell) }
+
+    fn IsNull(self) bool { self.cell.IsNull() }
+
+    fn Id(self) u64 { self.cell.Id() }
+
+    fn Path(self) String { cells.Read(self.cell, fn(data entryItemData) String { strings.Copy(data.path) }) }
+
+    fn SetPath(self, value String) void { self.cell.Edit(fn(&data entryItemData) void capture(value) { data.path = strings.Copy(value) }) }
+
+    fn Name(self) String { cells.Read(self.cell, fn(data entryItemData) String { strings.Copy(data.name) }) }
+
+    fn SetName(self, value String) void { self.cell.Edit(fn(&data entryItemData) void capture(value) { data.name = strings.Copy(value) }) }
+
+    fn Kind(self) String { cells.Read(self.cell, fn(data entryItemData) String { strings.Copy(data.kind) }) }
+
+    fn SetKind(self, value String) void { self.cell.Edit(fn(&data entryItemData) void capture(value) { data.kind = strings.Copy(value) }) }
+
+    fn Size(self) u64 { cells.Read(self.cell, fn(data entryItemData) u64 { data.size }) }
+
+    fn SetSize(self, value u64) void { self.cell.Edit(fn(&data entryItemData) void capture(value) { data.size = value }) }
+
+    fn Mtime(self) i64 { cells.Read(self.cell, fn(data entryItemData) i64 { data.mtime }) }
+
+    fn SetMtime(self, value i64) void { self.cell.Edit(fn(&data entryItemData) void capture(value) { data.mtime = value }) }
+
+    fn Change(self) String { cells.Read(self.cell, fn(data entryItemData) String { strings.Copy(data.change) }) }
+
+    fn SetChange(self, value String) void { self.cell.Edit(fn(&data entryItemData) void capture(value) { data.change = strings.Copy(value) }) }
+
+    fn Origin(self) String { cells.Read(self.cell, fn(data entryItemData) String { strings.Copy(data.origin) }) }
+
+    fn SetOrigin(self, value String) void { self.cell.Edit(fn(&data entryItemData) void capture(value) { data.origin = strings.Copy(value) }) }
+
+    fn ContentType(self) String { cells.Read(self.cell, fn(data entryItemData) String { strings.Copy(data.contentType) }) }
+
+    fn SetContentType(self, value String) void { self.cell.Edit(fn(&data entryItemData) void capture(value) { data.contentType = strings.Copy(value) }) }
+
+    fn IsDir(self) bool {
+        return self.Kind() == "directory"
+    }
+
+    fn GuessType(self) void {
+        if self.IsDir() {
+            self.SetContentType("inode/directory")
+            return
+        }
+        if self.Kind() == "symlink" {
+            self.SetContentType("inode/symlink")
+            return
+        }
+        self.SetContentType(gio.ContentTypeGuess(.Some(self.Name()), .None, 0).Mime)
+    }
+
+    fn Icon(self) gio.Icon {
+        if self.IsDir() return gio.Icon.Themed(gio.NewThemedIcon(folderIconName(self.Path())))
+        gio.ContentTypeGetIcon(self.ContentType())
+    }
+
+    fn ModifiedText(self) String {
+        if self.Mtime() <= 0 return ""
+        const dt = platform.DateTimeFromUnixLocal(self.Mtime())
+        const now = platform.DateTimeNowLocal()
+        if dt.GetYear() == now.GetYear() && dt.GetDayOfYear() == now.GetDayOfYear() return dt.Format("%H:%M")
+        if dt.GetYear() == now.GetYear() return cells.Strip(dt.Format("%e %b, %H:%M"))
+        return cells.Strip(dt.Format("%e %b %Y"))
+    }
+
+    fn SizeText(self) String {
+        if self.IsDir() || self.Kind() == "symlink" return ""
+        return gio.FormatSize(self.Size())
+    }
+}
+
+fn NoEntryItem() EntryItem { EntryItem { cell = cells.NullCell<entryItemData>() } }
+
+fn entryItemFields() entryItemData {
+
+    entryItemData {
+        path = ""
+        name = ""
+        kind = "file"
+        size = 0
+        mtime = 0
+        change = "none"
+        origin = ""
+        contentType = ""
+    }
+}
+
+fn freshEntryItem() EntryItem {
+
+    EntryItem { cell = cells.NewCell(entryItemFields()) }
+}
+
+fn NewEntryItemFromTable(t cells.Map<String, appcore.Variant>) EntryItem {
+    const made = freshEntryItem()
+    made.SetPath(GetStr(t, "path", ""))
+    made.SetName(GetStr(t, "name", ""))
+    made.SetKind(GetStr(t, "kind", "file"))
+    made.SetSize(GetU64(t, "size"))
+    made.SetMtime(GetInt(t, "mtime", 0))
+    made.SetChange(GetStr(t, "change", "none"))
+    made.SetOrigin(GetStr(t, "origin", ""))
+    made.GuessType()
+    made
+}
+
+fn NewEntryItem() EntryItem {
+    const made = freshEntryItem()
+    made
+}
+
+fn ChangeLabel(change String) String {
+    if change == "added" return tr("Added")
+    if change == "changed" return tr("Changed")
+    if change == "removed" return tr("Removed")
+    if change == "contains" return tr("Contains changes")
+    return ""
+}
+
+fn folderIconName(path String) String {
+    if path == "Documents" return "folder-documents"
+    if path == "Pictures" return "folder-pictures"
+    if path == "Music" return "folder-music"
+    if path == "Videos" return "folder-videos"
+    if path == "Downloads" return "folder-download"
+    if path == "Desktop" return "user-desktop"
+    if path == "Templates" return "folder-templates"
+    if path == "Public" return "folder-publicshare"
+    "folder"
+}
+
+/// Starts the answer of HomeRelative for a file that is not in the home folder.
+fn OutsideMark() String { cells.CharText(1) }
+
+/// Tells where a file is in the home folder; empty for the home folder itself.
+fn HomeRelative(file platform.File) String {
+    const home = platform.FileForPath(values.HomeDirectory())
+    if file.Equal(home) return ""
+    const path = file.GetPath() else { return OutsideMark() }
+    const root = cells.OrEmpty(home.GetPath())
+    const prefix = if strings.EndsWith(root, "/") { root } else { root + "/" }
+    if !strings.StartsWith(path, prefix) return OutsideMark()
+    cells.Substring(path, cells.Length(prefix), -1)
+}

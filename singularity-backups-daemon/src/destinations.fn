@@ -199,7 +199,10 @@ fn listCloudDrives() cells.List<Destination> {
 fn startCloudMount(path String) void {
     const bus = appcore.SessionLink() else { return }
     const arguments = appcore.VariantTuple(appcore.VariantsOf([appcore.VariantString("dev.sinty.CloudMount"), appcore.VariantUint32(0)]))
-    if bus.Call("org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus", "StartServiceByName", arguments, "", 10000).IsErr() return
+    match bus.Call("org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus", "StartServiceByName", arguments, "", 10000) {
+        Ok(_): {}
+        Err(_): { return }
+    }
     for _ in range(0, 50, 1) {
         if values.IsDirectory(path) return
         fibers.Sleep(200)
@@ -266,7 +269,7 @@ struct Destinations implements cells.Handle<Destinations> {
         if client.IsNull() return list
         for o in client.All().Items() {
             const place = self.diskOf(o) else { continue }
-            list.Add(place)
+            list.Add($place)
         }
         list.Sort(
             fn(first Destination, second Destination) i32 {

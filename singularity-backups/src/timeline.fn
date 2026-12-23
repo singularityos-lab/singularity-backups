@@ -1,0 +1,296 @@
+package main
+
+import sinty.cells
+import sinty.drawing
+import sinty.i18n
+import sinty.numeric
+import sinty.values
+import sit
+
+struct timelineData {
+    items cells.List<SnapshotItem>
+    selected i32
+    position f64
+    hoverY f64
+    accent sit.Rgba
+    activatedEvent cells.Signal<i32>
+}
+
+struct Timeline implements cells.Handle<Timeline> {
+    base sit.WidgetRef
+    cell cells.Cell<timelineData>
+
+    fn Clone(self) Timeline { Timeline { base = self.base cell = self.cell.Clone() } }
+
+    fn Same(self, other Timeline) bool { self.cell.Same(other.cell) }
+
+    fn IsNull(self) bool { self.cell.IsNull() }
+
+    fn Id(self) u64 { self.cell.Id() }
+
+    fn Items(self) cells.List<SnapshotItem> { cells.Read(self.cell, fn(data timelineData) cells.List<SnapshotItem> { data.items.Clone() }) }
+
+    fn SetItems(self, value cells.List<SnapshotItem>) void { self.cell.Edit(fn(&data timelineData) void capture(value) { data.items = value.Clone() }) }
+
+    fn SelectedKept(self) i32 { cells.Read(self.cell, fn(data timelineData) i32 { data.selected }) }
+
+    fn SetSelectedKept(self, value i32) void { self.cell.Edit(fn(&data timelineData) void capture(value) { data.selected = value }) }
+
+    fn PositionKept(self) f64 { cells.Read(self.cell, fn(data timelineData) f64 { data.position }) }
+
+    fn SetPositionKept(self, value f64) void { self.cell.Edit(fn(&data timelineData) void capture(value) { data.position = value }) }
+
+    fn HoverY(self) f64 { cells.Read(self.cell, fn(data timelineData) f64 { data.hoverY }) }
+
+    fn SetHoverY(self, value f64) void { self.cell.Edit(fn(&data timelineData) void capture(value) { data.hoverY = value }) }
+
+    fn Accent(self) sit.Rgba { cells.Read(self.cell, fn(data timelineData) sit.Rgba { data.accent }) }
+
+    fn SetAccent(self, value sit.Rgba) void { self.cell.Edit(fn(&data timelineData) void capture(value) { data.accent = value }) }
+
+    fn OnActivated(self, $handler fn(i32) void) u64 { cells.Read(self.cell, fn(data timelineData) cells.Signal<i32> { data.activatedEvent.Clone() }).Connect($handler) }
+
+    fn EmitActivated(self, index i32) void { cells.Read(self.cell, fn(data timelineData) cells.Signal<i32> { data.activatedEvent.Clone() }).Emit(index) }
+
+    fn ForgetActivated(self, id u64) void { cells.Read(self.cell, fn(data timelineData) cells.Signal<i32> { data.activatedEvent.Clone() }).Disconnect(id) }
+
+    fn DisconnectHandler(self, id u64) void {
+        cells.Read(self.cell, fn(data timelineData) cells.Signal<i32> { data.activatedEvent.Clone() }).Disconnect(id)
+    }
+
+    fn Selected(self) i32 {
+        return self.SelectedKept()
+    }
+
+    fn SetSelected(self, valueValue i32) void {
+        self.SetSelectedKept(valueValue)
+        self.base.QueueDraw()
+        self.base.UpdateProperty(sit.AccessibleProperty.ValueText, sit.AccessibleString(self.Items().At(valueValue).Title() if self.Items().Size() > valueValue && valueValue >= 0 else ""))
+    }
+
+    fn Position(self) f64 {
+        return self.PositionKept()
+    }
+
+    fn SetPosition(self, valueValue f64) void {
+        self.SetPositionKept(valueValue)
+        self.base.QueueDraw()
+    }
+
+    fn ApplyItems(self, list cells.List<SnapshotItem>) void {
+        self.SetItems(list.Clone())
+        self.base.QueueDraw()
+    }
+
+    fn ApplyAccent(self, color sit.Rgba) void {
+        self.SetAccent(color)
+        self.base.QueueDraw()
+    }
+
+    fn Spacing(self) f64 {
+        const h = f64.From(self.base.GetHeight()) - 2.0 * TimelineMargin()
+        if self.Items().Size() <= 1 return TimelineMaxSpacing()
+        return numeric.Clamp(h / f64.From(self.Items().Size() - 1), TimelineMinSpacing(), TimelineMaxSpacing())
+    }
+
+    fn YFor(self, index f64) f64 {
+        return f64.From(self.base.GetHeight()) - TimelineMargin() - index * self.Spacing()
+    }
+
+    fn IndexAt(self, y f64) i32 {
+        if self.Items().Size() == 0 return -1
+        const i = (f64.From(self.base.GetHeight()) - TimelineMargin() - y) / self.Spacing()
+        return values.IntOfF64(numeric.Clamp(numeric.Round(i), 0.0, f64.From(self.Items().Size() - 1)))
+    }
+
+    fn LabelAt(self, snap sit.Snapshot, text String, right f64, y f64, color sit.Rgba, bold bool) void {
+        const layout = drawing.WidgetTextLayout(self.base, text)
+        var desc = self.base.GetFontDescription()
+        if bold {
+            desc.SetWeight(sit.FontWeight.Bold)
+        }
+        desc.SetSize(values.IntOfF64(f64.From(desc.GetSize()) * (0.95 if bold else 0.85)))
+        layout.SetFont(drawing.FontSpecOf(desc))
+        var w = 0
+        var h = 0
+        const size = layout.PixelSize()
+        w = size.Width
+        h = size.Height
+        snap.Save()
+        const point = sit.WidgetPoint { X = right - f64.From(w) Y = y - f64.From(h) / 2.0 }
+        snap.Translate(point.X, point.Y)
+        layout.AppendTo(snap, color)
+        snap.Restore()
+    }
+
+    fn Snapshot(self, snap sit.Snapshot) void {
+        if self.Items().Size() == 0 return
+        const w = f64.From(self.base.GetWidth())
+        const lineX = w - TimelineLineInset()
+        const faint = sit.Rgba { Red = 1.0 Green = 1.0 Blue = 1.0 Alpha = 0.22 }
+        const tick = sit.Rgba { Red = 1.0 Green = 1.0 Blue = 1.0 Alpha = 0.55 }
+        const text = sit.Rgba { Red = 1.0 Green = 1.0 Blue = 1.0 Alpha = 0.92 }
+        const dimText = sit.Rgba { Red = 1.0 Green = 1.0 Blue = 1.0 Alpha = 0.6 }
+        const rail = sit.WidgetBounds { X = lineX - 1.0 Y = self.YFor(f64.From(self.Items().Size() - 1)) - 6.0 Width = 2.0 Height = self.YFor(0.0) - self.YFor(f64.From(self.Items().Size() - 1)) + 12.0 }
+        snap.AppendColor(faint, rail.X, rail.Y, rail.Width, rail.Height)
+        const sp = self.Spacing()
+        const hoverIndex = self.IndexAt(self.HoverY()) if self.HoverY() >= 0.0 else -1
+        var i = 0
+        while i < self.Items().Size() {
+            const y = self.YFor(f64.From(i))
+            const magnify = numeric.Exp(-numeric.Pow((y - self.HoverY()) / 42.0, 2.0)) if self.HoverY() >= 0.0 else 0.0
+            var len = 8.0 + 16.0 * magnify
+            if i == 0 {
+                len = numeric.Max(len, 14.0)
+            }
+            const thickness = 1.5 if sp < 6.0 else 2.0
+            const r = sit.WidgetBounds { X = lineX - len Y = y - thickness / 2.0 Width = len Height = thickness }
+            const c = sit.Rgba { Red = tick.Red Green = tick.Green Blue = tick.Blue Alpha = 0.45 + 0.5 * magnify }
+            snap.AppendColor(c, r.X, r.Y, r.Width, r.Height)
+            if self.Items().At(i).HasVersion() {
+                const dot = sit.WidgetBounds { X = lineX + 6.0 Y = y - 3.0 Width = 6.0 Height = 6.0 }
+                const outline = dot
+                const radius = 3.0
+                snap.PushRoundedClip(outline.X, outline.Y, outline.Width, outline.Height, radius)
+                snap.AppendColor(self.Accent(), dot.X, dot.Y, dot.Width, dot.Height)
+                snap.Pop()
+            }
+            i += 1
+        }
+        const py = self.YFor(self.PositionKept())
+        const marker = sit.WidgetBounds { X = lineX - 30.0 Y = py - 2.0 Width = 36.0 Height = 4.0 }
+        const outline = marker
+        const radius = 2.0
+        snap.PushRoundedClip(outline.X, outline.Y, outline.Width, outline.Height, radius)
+        snap.AppendColor(self.Accent(), marker.X, marker.Y, marker.Width, marker.Height)
+        snap.Pop()
+        if self.SelectedKept() >= 0 && self.SelectedKept() < self.Items().Size() {
+            self.LabelAt(snap, self.Items().At(self.SelectedKept()).ShortTitle(), lineX - 38.0, self.YFor(f64.From(self.SelectedKept())), text, true)
+        }
+        if hoverIndex >= 0 && hoverIndex != self.SelectedKept() {
+            self.LabelAt(snap, self.Items().At(hoverIndex).Title(), lineX - 30.0, self.YFor(f64.From(hoverIndex)), text, false)
+        }
+        if self.SelectedKept() != 0 && hoverIndex != 0 {
+            self.LabelAt(snap, tr("Now"), lineX - 24.0, self.YFor(0.0), dimText, false)
+        }
+        const last = self.Items().Size() - 1
+        if last > 0 && self.SelectedKept() != last && hoverIndex != last && numeric.Abs(self.YFor(f64.From(last)) - self.YFor(f64.From(self.SelectedKept()))) > 20.0 {
+            self.LabelAt(snap, self.Items().At(last).ShortTitle(), lineX - 24.0, self.YFor(f64.From(last)), dimText, false)
+        }
+    }
+}
+
+fn NoTimeline() Timeline { Timeline { base = sit.NoWidget() cell = cells.NullCell<timelineData>() } }
+
+fn timelineFields() timelineData {
+
+    timelineData {
+        items = cells.Handles<SnapshotItem>()
+        selected = 0
+        position = 0.0
+        hoverY = -1.0
+        accent = sit.Rgba { Red = 0.0 Green = 0.0 Blue = 0.0 Alpha = 0.0 }
+        activatedEvent = cells.NewSignal<i32>()
+    }
+}
+
+fn timelineMeasure(minimum i32, natural i32) sit.CustomMeasure {
+    sit.CustomMeasure { Minimum = minimum Natural = natural MinimumBaseline = -1 NaturalBaseline = -1 }
+}
+
+fn freshTimeline() Timeline {
+    const base = sit.NewCustomWidget("widget")
+    base.SetRequestMode(sit.SizeRequestMode.ConstantSize)
+    base.OnMeasure(
+        fn(orientation sit.Orientation, forSize i32) sit.CustomMeasure {
+            match orientation {
+                Horizontal: timelineMeasure(TimelineWidth(), TimelineWidth())
+                Vertical: timelineMeasure(120, 400)
+            }
+        }
+    )
+    Timeline { base = base.AsWidget() cell = cells.NewCell(timelineFields()) }
+}
+
+fn NewTimeline() Timeline {
+    const made = freshTimeline()
+    const drawn = made.Clone()
+    const surface = values.Must(made.base.AsCustomWidget())
+    surface.OnDraw(fn(snapshot sit.Snapshot, width i32, height i32) void capture($drawn) { drawn.Snapshot(snapshot) })
+    made.base.SetAccessibleRole(sit.AccessibleRole.Slider)
+    made.base.AddCssClass("tt-timeline")
+    made.base.SetFocusable(true)
+    made.base.SetTooltipText(tr("Choose a backup"))
+    made.SetAccent(sit.Rgba { Red = 0.36 Green = 0.62 Blue = 1.0 Alpha = 1.0 })
+    const motion = sit.NewEventControllerMotion()
+    const owner = made.Clone()
+    discard motion.OnMotion(fn(x f64, y f64) void capture($owner) {
+        owner.SetHoverY(y)
+        owner.base.QueueDraw()
+    })
+    const owner2 = made.Clone()
+    discard motion.OnLeave(fn() void capture($owner2) {
+        owner2.SetHoverY(-1.0)
+        owner2.base.QueueDraw()
+    })
+    made.base.AddController(motion)
+    const click = sit.NewGestureClick()
+    const owner3 = made.Clone()
+    discard click.OnPressed(fn(n i32, x f64, y f64) void capture($owner3) {
+        const i = owner3.IndexAt(y)
+        if i >= 0 {
+            owner3.EmitActivated(i)
+        }
+    })
+    made.base.AddController(click)
+    const drag = sit.NewGestureDrag()
+    const owner4 = made.Clone()
+    discard drag.OnDragUpdate(fn(dx f64, dy f64) void capture(drag, $owner4) {
+        var sx = 0.0
+        var sy = 0.0
+        const found = drag.GetStartPoint()
+        match found {
+            Some(place): {
+                sx = place[0]
+                sy = place[1]
+            }
+            None: {}
+        }
+        discard (!found.IsNone())
+        owner4.SetHoverY(sy + dy)
+        const i = owner4.IndexAt(owner4.HoverY())
+        if i >= 0 && i != owner4.SelectedKept() {
+            owner4.EmitActivated(i)
+        }
+    })
+    made.base.AddController(drag)
+    const keys = sit.NewEventControllerKey()
+    const owner5 = made.Clone()
+    discard keys.OnKeyPressed(fn(keyval u32, code u32, stateValue u32) bool capture($owner5) {
+        if keyval == sit.KeyUp() {
+            if owner5.SelectedKept() + 1 < owner5.Items().Size() {
+                owner5.EmitActivated(owner5.SelectedKept() + 1)
+            }
+            return true
+        }
+        if keyval == sit.KeyDown() {
+            if owner5.SelectedKept() > 0 {
+                owner5.EmitActivated(owner5.SelectedKept() - 1)
+            }
+            return true
+        }
+        return false
+    })
+    made.base.AddController(keys)
+    made
+}
+
+fn TimelineWidth() i32 { 148 }
+
+fn TimelineLineInset() f64 { 30.0 }
+
+fn TimelineMaxSpacing() f64 { 56.0 }
+
+fn TimelineMinSpacing() f64 { 3.0 }
+
+fn TimelineMargin() f64 { 28.0 }

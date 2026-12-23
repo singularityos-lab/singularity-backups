@@ -178,7 +178,7 @@ fn installArguments(app jsondoc.Object) cells.List<String> {
         const value = textMember(app, field)
         if value == "" continue
         args.Add("--" + field)
-        args.Add(value)
+        args.Add(strings.Copy(value))
         break
     }
     args

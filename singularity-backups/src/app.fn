@@ -1,0 +1,345 @@
+package main
+
+import sinty
+import sinty.appcore
+import sinty.cells
+import sinty.fibers
+import sinty.platform
+import sinty.values
+import sit
+import std.text as strings
+import texts
+
+struct backupsAppData {
+    window BackupsWindow
+    pendingBrowse Option<String>
+    pendingVersions Option<String>
+    daemon DaemonProxy
+    settings appcore.Settings
+    daemonChecked bool
+    daemonReady cells.Signal0
+}
+
+/// The Backups application, shared by its window and pages.
+struct BackupsApp {
+    host Option<sinty.AppHost>
+    cell cells.Cell<backupsAppData>
+
+    fn Clone(self) BackupsApp { BackupsApp { host = self.host cell = self.cell.Clone() } }
+
+    fn IsNull(self) bool { self.cell.IsNull() }
+
+    fn Host(self) sinty.AppHost { values.Must(self.host) }
+
+    fn Native(self) sit.Application { self.Host().Application.Native }
+
+    fn Hold(self) void { self.Host().Hold() }
+
+    fn Release(self) void { self.Host().Release() }
+
+    fn Window(self) BackupsWindow { cells.Read(self.cell, fn(data backupsAppData) BackupsWindow { data.window.Clone() }) }
+
+    fn SetWindow(self, value BackupsWindow) void { self.cell.Edit(fn(&data backupsAppData) void capture(value) { data.window = value.Clone() }) }
+
+    fn Daemon(self) DaemonProxy { cells.Read(self.cell, fn(data backupsAppData) DaemonProxy { data.daemon.Clone() }) }
+
+    fn SetDaemon(self, value DaemonProxy) void { self.cell.Edit(fn(&data backupsAppData) void capture(value) { data.daemon = value.Clone() }) }
+
+    fn Settings(self) appcore.Settings { cells.Read(self.cell, fn(data backupsAppData) appcore.Settings { data.settings.Clone() }) }
+
+    fn DaemonChecked(self) bool { cells.Read(self.cell, fn(data backupsAppData) bool { data.daemonChecked }) }
+
+    fn ready(self) cells.Signal0 { cells.Read(self.cell, fn(data backupsAppData) cells.Signal0 { data.daemonReady.Clone() }) }
+
+    fn OnDaemonReady(self, $handler fn() void) u64 { self.ready().Connect($handler) }
+
+    fn ForgetDaemonReady(self, id u64) void { self.ready().Disconnect(id) }
+
+    /// Pauses until the service answered or is known to be missing.
+    fn WaitForDaemon(self) void {
+        if self.DaemonChecked() return
+        const owner = self.Clone()
+        const id = values.NewVar<u64>(0, fn(value u64) u64 { value })
+        const kept = id.Clone()
+        discard fibers.Await<bool>(
+            fn(given fibers.Answer<bool>) void capture(owner, kept) {
+                const back = given.Clone()
+                kept.Set(owner.OnDaemonReady(fn() void capture($back) { back.Give(true) }))
+            }
+        )
+        self.ForgetDaemonReady(id.Get())
+    }
+
+    /// Reaches the service while the program is held open.
+    fn ConnectDaemon(self) void {
+        self.Hold()
+        const owner = self.Clone()
+        fibers.Start(
+            fn() void capture($owner) {
+                match OpenDaemonProxy() {
+                    Ok(found): owner.SetDaemon(found)
+                    Err(fault): values.Warn("Backups: the backup service is not available: " + fault.Message)
+                }
+                owner.cell.Edit(fn(&data backupsAppData) void { data.daemonChecked = true })
+                owner.ready().Emit()
+                owner.Release()
+            }
+        )
+    }
+
+    fn OpenSettings(self) void {
+        if !sinty.OpenAppSettings("dev.sinty.backups") { values.Warn("Backups: cannot open Settings") }
+    }
+
+    /// Shows a short message over the window, when there is one.
+    fn ShowToast(self, message String) void {
+        const window = self.Window()
+        if !window.IsNull() { window.base().AddLiveToast(sinty.NewLiveToast(message)) }
+    }
+
+    fn BackUpNow(self) void {
+        if self.Daemon().IsNull() return
+        const owner = self.Clone()
+        fibers.Start(
+            fn() void capture($owner) {
+                match owner.Daemon().BackUpNow() {
+                    Ok(_): {}
+                    Err(fault): values.Warn("Backups: " + ErrorText(fault))
+                }
+            }
+        )
+    }
+
+    /// Starts a backup as soon as the service is there, for a command line that asks only for that.
+    fn BackUpWhenReady(self) void {
+        self.Hold()
+        const owner = self.Clone()
+        fibers.Start(
+            fn() void capture($owner) {
+                owner.WaitForDaemon()
+                if !owner.Daemon().IsNull() {
+                    match owner.Daemon().BackUpNow() {
+                        Ok(_): {}
+                        Err(fault): values.Warn("Backups: " + ErrorText(fault))
+                    }
+                }
+                owner.Release()
+            }
+        )
+    }
+
+    fn askFor(self, relative String, versions bool) void {
+        self.cell.Edit(
+            fn(&data backupsAppData) void capture(relative, versions) {
+                if versions { data.pendingVersions = .Some(strings.Copy(relative)) } else {
+                    data.pendingBrowse = .Some(strings.Copy(relative))
+                }
+            }
+        )
+    }
+
+    fn OpenUris(self, uris cells.List<String>, versions bool) void {
+        if uris.Size() > 0 { self.askFor(HomeRelative(platform.FileForUri(uris.At(0))), versions) }
+        self.ShowWindow()
+    }
+
+    fn BrowseHome(self) void {
+        self.askFor("", false)
+        self.ShowWindow()
+    }
+
+    fn ShowWindow(self) void {
+        if self.Window().IsNull() { self.adopt(NewBackupsWindow(self)) }
+        self.Window().base().Window.Present()
+        const browse = cells.Change(self.cell, fn(&data backupsAppData) Option<String> {
+            const taken = replace data.pendingBrowse with .None
+            taken
+        })
+        const versions = cells.Change(self.cell, fn(&data backupsAppData) Option<String> {
+            const taken = replace data.pendingVersions with .None
+            taken
+        })
+        if browse.IsNone() && versions.IsNone() return
+        const asked = versions.IsSome()
+        self.Window().OpenTimeTravel(if asked { cells.CopyOption(versions) } else { cells.CopyOption(browse) }, asked)
+    }
+
+    fn adopt(self, shown BackupsWindow) void {
+        self.SetWindow(shown)
+        const owner = self.Clone()
+        const kept = shown.Clone()
+        discard shown.base().Window.OnCloseRequest(
+            fn() bool capture($owner, $kept) {
+                if owner.Window().Same(kept) { owner.SetWindow(NoBackupsWindow()) }
+                false
+            }
+        )
+    }
+
+    fn RebuildWindow(self, data appcore.Variant) sit.Window {
+        const old = self.Window()
+        if !old.IsNull() { old.base().Window.Destroy() }
+        const shown = NewBackupsWindow(self)
+        self.adopt(shown)
+        const restored = shown.Clone()
+        const kept = data.Clone()
+        fibers.Start(fn() void capture($restored, $kept) { restored.RestoreMigration(kept) })
+        shown.base().Window
+    }
+}
+
+fn NoBackupsApp() BackupsApp { BackupsApp { host = .None cell = cells.NullCell<backupsAppData>() } }
+
+fn NewBackupsApp(host sinty.AppHost) BackupsApp {
+    BackupsApp {
+        host = .Some(host)
+        cell = cells.NewCell<backupsAppData>(
+            backupsAppData {
+                window = NoBackupsWindow()
+                pendingBrowse = .None
+                pendingVersions = .None
+                daemon = NoDaemonProxy()
+                settings = appcore.NewSettings("dev.sinty.backups")
+                daemonChecked = false
+                daemonReady = cells.NewSignal0()
+            }
+        )
+    }
+}
+
+struct backupsState implements sinty.AppState<backupsState> {
+    app BackupsApp
+
+    fn Startup(&self, host sinty.AppHost) void {
+        StyleInstall()
+        const application = host.Application
+        var about = sinty.NewAboutInfo()
+        about.Name = tr("Backups")
+        about.Icon = "dev.sinty.backups"
+        about.Version = "0.1.0"
+        about.Description = tr("Automatic, versioned backups of your files")
+        application.SetAbout($about)
+        application.SetMenubar(backupsMenu())
+        const quitting = self.app.Clone()
+        discard host.AddCommand("quit", fn() void capture($quitting) { quitting.Host().Quit() })
+        const configured = self.app.Clone()
+        discard host.AddCommand("settings", fn() void capture($configured) { configured.OpenSettings() })
+        const browsing = self.app.Clone()
+        discard host.AddValueCommand(
+            "browse",
+            "as",
+            fn(uris sinty.Variant) void capture($browsing) { browsing.OpenUris(appcore.VariantFromSinty(uris).GetStrv(), false) }
+        )
+        const comparing = self.app.Clone()
+        discard host.AddValueCommand(
+            "versions",
+            "as",
+            fn(uris sinty.Variant) void capture($comparing) { comparing.OpenUris(appcore.VariantFromSinty(uris).GetStrv(), true) }
+        )
+        const home = self.app.Clone()
+        discard host.AddCommand("browse-home", fn() void capture($home) { home.BrowseHome() })
+        const saving = self.app.Clone()
+        discard host.AddCommand("back-up-now", fn() void capture($saving) { saving.BackUpNow() })
+        const showing = self.app.Clone()
+        discard host.AddCommand("show", fn() void capture($showing) { showing.ShowWindow() })
+        application.SetAccels("app.settings", ["<Control>comma"])
+        application.SetAccels("win.close", ["<Control>w"])
+        application.SetAccels("win.back-up-now", ["<Control>b"])
+        application.SetAccels("win.browse", ["<Control>t"])
+        BackupsIntentsInstall(host, self.app)
+        self.app.ConnectDaemon()
+    }
+
+    fn CommandLine(&self, arguments texts.List, directory String) Option<sinty.StartupRequest> {
+        if arguments.Contains("--back-up-now") {
+            self.app.BackUpWhenReady()
+            return .None
+        }
+        for at in range(1, arguments.Len() - 1, 1) {
+            const word = arguments.At(at)
+            if word != "--browse" && word != "--versions" continue
+            const uri = argumentUri(arguments.At(at + 1), directory)
+            self.app.OpenUris(cells.TextsOf([uri]), word == "--versions")
+            return .None
+        }
+        sinty.CommandLineRequest(arguments, directory)
+    }
+
+    fn BuildPlan(&self, $request sinty.StartupRequest) sinty.StartupPlan<backupsState> {
+        discard self.app.Clone()
+        if request.Kind == .Service { return sinty.ServicePlan<backupsState>("backups-1") }
+        sinty.SingleTaskPlan<backupsState>(
+            "backups-1",
+            "window",
+            .Shell,
+            fn(&state backupsState, context sinty.StartupContext) Result<void, sinty.StartupError> {
+                state.app.ShowWindow()
+                context.SetWindow(state.app.Native().GetActiveWindow())
+                .Ok
+            }
+        )
+    }
+
+    fn HandleRequest(&self, $request sinty.StartupRequest) void {
+        discard request.Kind
+        self.app.ShowWindow()
+    }
+
+    fn PrepareMove(&self) Result<void, sinty.MigrationError> {
+        discard self.app.Clone()
+        .Ok
+    }
+
+    fn SaveModel(&self) sinty.Variant {
+        discard self.app.Clone()
+        var model = sinty.NewVariantBuilder("a{sv}")
+        model.End()
+    }
+
+    fn RestoreModel(&self, model sinty.Variant) Result<void, sinty.MigrationError> {
+        discard self.app.Clone()
+        discard model.Len()
+        .Ok
+    }
+
+    fn WindowKind(&self, window sit.Window) String { if self.app.Window().Shows(window) { "backups" } else { "" } }
+
+    fn SaveWindow(&self, window sit.Window) sinty.Variant {
+        if !self.app.Window().Shows(window) { return self.SaveModel() }
+        appcore.SintyVariant(self.app.Window().SaveMigration())
+    }
+
+    fn RebuildWindow(&self, kind String, data sinty.Variant) Option<sit.Window> {
+        if kind != "backups" { return .None }
+        .Some(self.app.RebuildWindow(appcore.VariantFromSinty(data)))
+    }
+}
+
+/// The address of a file named on the command line, seen from the folder the command ran in.
+fn argumentUri(name String, directory String) String {
+    if cells.IndexOf(name, "://", 0) > 0 return platform.FileForUri(name).GetUri()
+    if strings.StartsWith(name, "/") || directory == "" return platform.FileForPath(name).GetUri()
+    platform.FileForPath(values.JoinPath([strings.Copy(directory), strings.Copy(name)])).GetUri()
+}
+
+fn backupsMenu() sit.Menu {
+    const menu = sit.NewMenu()
+    const file = sit.NewMenu()
+    const saving = sit.NewMenu()
+    saving.Append(.Some(tr("Back Up Now")), .Some("win.back-up-now"))
+    saving.Append(.Some(tr("Browse Backups")), .Some("win.browse"))
+    saving.Append(.Some(tr("Verify Backups")), .Some("win.verify"))
+    file.AppendSection(.None, saving)
+    const place = sit.NewMenu()
+    place.Append(.Some(tr("Change Destination…")), .Some("win.change-destination"))
+    file.AppendSection(.None, place)
+    const closing = sit.NewMenu()
+    closing.Append(.Some(tr("Close Window")), .Some("win.close"))
+    closing.Append(.Some(tr("Quit")), .Some("app.quit"))
+    file.AppendSection(.None, closing)
+    menu.AppendSubmenu(.Some(tr("File")), file)
+    const change = sit.NewMenu()
+    change.Append(.Some(tr("Settings")), .Some("app.settings"))
+    menu.AppendSubmenu(.Some(tr("Edit")), change)
+    menu
+}

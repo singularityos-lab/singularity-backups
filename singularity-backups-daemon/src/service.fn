@@ -190,7 +190,7 @@ struct DaemonService implements cells.Handle<DaemonService> {
 
     fn putState(self, value String) void {
         self.put("State", fn(&shown serviceState) bool capture(value) {
-            if shown.state == value return false
+            if strings.Equal(shown.state, value) return false
             shown.state = strings.Copy(value)
             true
         })
@@ -206,7 +206,7 @@ struct DaemonService implements cells.Handle<DaemonService> {
 
     fn putPhase(self, value String) void {
         self.put("Phase", fn(&shown serviceState) bool capture(value) {
-            if shown.phase == value return false
+            if strings.Equal(shown.phase, value) return false
             shown.phase = strings.Copy(value)
             true
         })
@@ -214,7 +214,7 @@ struct DaemonService implements cells.Handle<DaemonService> {
 
     fn putCurrentItem(self, value String) void {
         self.put("CurrentItem", fn(&shown serviceState) bool capture(value) {
-            if shown.currentItem == value return false
+            if strings.Equal(shown.currentItem, value) return false
             shown.currentItem = strings.Copy(value)
             true
         })
@@ -238,7 +238,7 @@ struct DaemonService implements cells.Handle<DaemonService> {
 
     fn putLastError(self, value String) void {
         self.put("LastError", fn(&shown serviceState) bool capture(value) {
-            if shown.lastError == value return false
+            if strings.Equal(shown.lastError, value) return false
             shown.lastError = strings.Copy(value)
             true
         })
@@ -254,7 +254,7 @@ struct DaemonService implements cells.Handle<DaemonService> {
 
     fn putDestinationName(self, value String) void {
         self.put("DestinationName", fn(&shown serviceState) bool capture(value) {
-            if shown.destinationName == value return false
+            if strings.Equal(shown.destinationName, value) return false
             shown.destinationName = strings.Copy(value)
             true
         })
@@ -880,7 +880,7 @@ struct DaemonService implements cells.Handle<DaemonService> {
     }
 
     fn verifyWith(self, backend engine.Backend, &id String) Result<engine.VerifyResult, values.Fault> {
-        if id == "" {
+        if strings.Equal(id, "") {
             const all = backend.ListSnapshots() else fault { return .Err(fault) }
             if all.IsEmpty() return .Err(engine.NotFound(tr("There are no backups yet")))
             id = all.Last().IdValue()
@@ -1018,7 +1018,7 @@ struct DaemonService implements cells.Handle<DaemonService> {
     fn SetRemoteDestination(self, plugin String, target String, name String, repository String, passphrase String) Result<appcore.Variant, values.Fault> {
         if self.running() return .Err(waitForBackup())
         const key = passphraseName(plugin, target, repository)
-        const secret = if passphrase != "" { .Some(strings.Copy(passphrase)) } else { PassphrasesLookup(key) }
+        const secret Option<String> = if passphrase != "" { .Some(strings.Copy(passphrase)) } else { PassphrasesLookup(key) }
         const remote = self.openRemote(plugin, target, repository, secret) else fault { return .Err(fault) }
         const all = remote.ListSnapshots() else fault {
             remote.Close()
@@ -1236,7 +1236,7 @@ fn NewDaemonService(
 ) DaemonService {
     const sysconf = engine.SystemConfigLoad(configFiles)
     const link = cells.NullCell<daemonServiceData>()
-    const later = cells.NewCell<cells.Cell<daemonServiceData>>(link)
+    const later = cells.NewCell<cells.Cell<daemonServiceData>>($link)
     const seen = later.Clone()
     const power = NewPowerSource(fn() void capture($seen) {
         const cell = cells.Read(seen, fn(cell cells.Cell<daemonServiceData>) cells.Cell<daemonServiceData> { cell.Clone() })

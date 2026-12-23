@@ -1,0 +1,77 @@
+package main
+
+import backups.engine as engine
+import sinty.cells
+import sinty.streams
+import sinty.values
+import sit.gio as gio
+import std.format
+import std.text as strings
+
+fn secondsSince(start i64) String { values.Fixed(values.RealOfI64(gio.GetMonotonicTime() - start) / 1000000.0, 2) }
+
+fn prune(repository String, keep i32) Result<void, values.Fault> {
+    const backend = engine.NewLocalBackend()
+    backend.Open(repository) else fault { return .Err(fault) }
+    const start = gio.GetMonotonicTime()
+    backend.Prune(keep) else fault { return .Err(fault) }
+    values.Print("store=" + backend.StoreMode() + " pruned seconds=" + secondsSince(start) + "\n")
+    .Ok
+}
+
+fn measure(home String, repository String, store String, retention engine.RetentionMode) Result<void, values.Fault> {
+    const backend = engine.NewLocalBackend()
+    backend.SetRequestedStore(store)
+    const plan = engine.NewBackupPlan()
+    plan.SetSourceHome(home)
+    plan.SetExclusions(engine.ExclusionsDefaults())
+    plan.SetHost("perf")
+    plan.SetRetention(retention)
+    backend.Open(repository) else fault { return .Err(fault) }
+    const roots = cells.Handles<engine.SourceRoot>()
+    const root = engine.NewUserDataProvider().Prepare(plan, repository, .Some(strings.Copy(repository))) else fault { return .Err(fault) }
+    roots.Add($root)
+    const start = gio.GetMonotonicTime()
+    const last = cells.NewCell<String>("")
+    const progress = engine.NewProgressFunc(
+        fn(share f64, phase String, item String) void capture($last, start) {
+            discard share
+            discard item
+            if cells.Read(last, fn(shown String) bool capture(phase) { strings.Equal(shown, phase) }) return
+            last.Edit(fn(&shown String) void capture(phase) { shown = strings.Copy(phase) })
+            values.PrintError(secondsSince(start) + " " + phase + "\n")
+        }
+    )
+    const info = backend.CreateSnapshot(plan, roots, streams.NoCancellable(), progress) else fault { return .Err(fault) }
+    values.Print(
+        "store=" + backend.StoreMode() + " snapshot=" + info.IdValue() + " entries=" + format.U64(info.Files()) + " added_files=" +
+            format.U64(info.AddedFiles()) + " added_bytes=" + format.U64(info.AddedBytes()) + " anchor_copies=" +
+            format.U64(backend.LastAnchorCopies()) + " seconds=" + secondsSince(start) + "\n"
+    )
+    .Ok
+}
+
+fn finish(result Result<void, values.Fault>) i32 {
+    match result {
+        Ok: 0
+        Err(fault): {
+            values.PrintError(fault.Message + "\n")
+            1
+        }
+    }
+}
+
+fn main(args [String]) i32 {
+    const given = cells.TextsOf(args)
+    if given.Size() == 4 && given.At(1) == "prune" {
+        return engine.RunWork(fn() i32 capture($given) { finish(prune(given.At(2), values.IntOfI64(values.ParseLong(given.At(3), 10)))) })
+    }
+    if given.Size() < 4 {
+        values.PrintError("usage: backups-perf HOME REPOSITORY tree|objects [smart|keep-last]\n       backups-perf prune REPOSITORY KEEP\n")
+        return 2
+    }
+    engine.RunWork(fn() i32 capture($given) {
+        const retention = if given.Size() > 4 { engine.RetentionModeParse(given.At(4)) } else { engine.RetentionMode.Smart }
+        finish(measure(given.At(1), given.At(2), given.At(3), retention))
+    })
+}

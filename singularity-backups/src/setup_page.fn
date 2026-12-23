@@ -1,0 +1,1428 @@
+package main
+
+import sinty
+import sinty.appcore
+import sinty.cells
+import sinty.fibers
+import sinty.i18n
+import sinty.values
+import sit
+import sit.gio
+import std.format
+import std.text as strings
+
+struct setupPageData {
+    kind String
+    target String
+    targetName String
+    targetEncrypted bool
+    targetLocked bool
+    heading Option<sit.Label>
+    intro Option<sit.Label>
+    destGroup Option<sinty.PreferencesGroup>
+    destRows cells.List<sit.WidgetRef>
+    whatGroup Option<sinty.PreferencesGroup>
+    whatRows cells.List<sit.WidgetRef>
+    exclusionsRow Option<sinty.ActionRow>
+    frequencyRow Option<sinty.SelectionRow>
+    keepRow Option<sinty.SpinRow>
+    retentionRow Option<sinty.SelectionRow>
+    batteryRow Option<sinty.SwitchRow>
+    thresholdRow Option<sinty.SpinRow>
+    dedupRow Option<sinty.SwitchRow>
+    passphraseRow Option<sinty.EntryRow>
+    problem Option<sinty.Banner>
+    remotePlugin String
+    remoteTarget String
+    repository String
+    repoExists bool
+    repoEncrypted bool
+    inspected bool
+    remoteFree u64
+    remoteTotal u64
+    estimateBytes u64
+    estimateDone bool
+    inspectSerial u32
+    setsGroup Option<sinty.PreferencesGroup>
+    setRows cells.List<sit.WidgetRef>
+    cryptGroup Option<sinty.PreferencesGroup>
+    encryptRow Option<sinty.SwitchRow>
+    secretRow Option<sinty.EntryRow>
+    againRow Option<sinty.EntryRow>
+    cryptWarning Option<sinty.Banner>
+    spaceGroup Option<sinty.PreferencesGroup>
+    spaceRow Option<sinty.ActionRow>
+    poll u32
+    fingerprint String
+    checks cells.Map<String, sit.Image>
+    app BackupsApp
+    canCommit bool
+    finishedEvent cells.Signal<bool>
+    exclusionsRequestedEvent cells.Signal<bool>
+    noticeEvent cells.Signal<String>
+}
+
+struct SetupPage implements cells.Handle<SetupPage> {
+    native Option<sit.Box>
+    cell cells.Cell<setupPageData>
+
+    fn Clone(self) SetupPage { SetupPage { native = self.native cell = self.cell.Clone() } }
+
+    fn Same(self, other SetupPage) bool { self.cell.Same(other.cell) }
+
+    fn IsNull(self) bool { self.cell.IsNull() }
+
+    fn Id(self) u64 { self.cell.Id() }
+
+    fn base(self) sit.Box { values.Must(self.native) }
+
+    fn Kind(self) String { cells.Read(self.cell, fn(data setupPageData) String { strings.Copy(data.kind) }) }
+
+    fn SetKind(self, value String) void { self.cell.Edit(fn(&data setupPageData) void capture(value) { data.kind = strings.Copy(value) }) }
+
+    fn Target(self) String { cells.Read(self.cell, fn(data setupPageData) String { strings.Copy(data.target) }) }
+
+    fn SetTarget(self, value String) void { self.cell.Edit(fn(&data setupPageData) void capture(value) { data.target = strings.Copy(value) }) }
+
+    fn TargetName(self) String { cells.Read(self.cell, fn(data setupPageData) String { strings.Copy(data.targetName) }) }
+
+    fn SetTargetName(self, value String) void { self.cell.Edit(fn(&data setupPageData) void capture(value) { data.targetName = strings.Copy(value) }) }
+
+    fn TargetEncrypted(self) bool { cells.Read(self.cell, fn(data setupPageData) bool { data.targetEncrypted }) }
+
+    fn SetTargetEncrypted(self, value bool) void { self.cell.Edit(fn(&data setupPageData) void capture(value) { data.targetEncrypted = value }) }
+
+    fn TargetLocked(self) bool { cells.Read(self.cell, fn(data setupPageData) bool { data.targetLocked }) }
+
+    fn SetTargetLocked(self, value bool) void { self.cell.Edit(fn(&data setupPageData) void capture(value) { data.targetLocked = value }) }
+
+    fn Heading(self) sit.Label { cells.Read(self.cell, fn(data setupPageData) sit.Label { values.Must(data.heading) }) }
+
+    fn SetHeading(self, value sit.Label) void { self.cell.Edit(fn(&data setupPageData) void capture(value) { data.heading = .Some(value) }) }
+
+    fn Intro(self) sit.Label { cells.Read(self.cell, fn(data setupPageData) sit.Label { values.Must(data.intro) }) }
+
+    fn SetIntro(self, value sit.Label) void { self.cell.Edit(fn(&data setupPageData) void capture(value) { data.intro = .Some(value) }) }
+
+    fn DestGroup(self) sinty.PreferencesGroup { cells.Read(self.cell, fn(data setupPageData) sinty.PreferencesGroup { values.Must(data.destGroup) }) }
+
+    fn SetDestGroup(self, value sinty.PreferencesGroup) void { self.cell.Edit(fn(&data setupPageData) void capture(value) { data.destGroup = .Some(value) }) }
+
+    fn DestRows(self) cells.List<sit.WidgetRef> { cells.Read(self.cell, fn(data setupPageData) cells.List<sit.WidgetRef> { data.destRows.Clone() }) }
+
+    fn SetDestRows(self, value cells.List<sit.WidgetRef>) void { self.cell.Edit(fn(&data setupPageData) void capture(value) { data.destRows = value.Clone() }) }
+
+    fn WhatGroup(self) sinty.PreferencesGroup { cells.Read(self.cell, fn(data setupPageData) sinty.PreferencesGroup { values.Must(data.whatGroup) }) }
+
+    fn SetWhatGroup(self, value sinty.PreferencesGroup) void { self.cell.Edit(fn(&data setupPageData) void capture(value) { data.whatGroup = .Some(value) }) }
+
+    fn WhatRows(self) cells.List<sit.WidgetRef> { cells.Read(self.cell, fn(data setupPageData) cells.List<sit.WidgetRef> { data.whatRows.Clone() }) }
+
+    fn SetWhatRows(self, value cells.List<sit.WidgetRef>) void { self.cell.Edit(fn(&data setupPageData) void capture(value) { data.whatRows = value.Clone() }) }
+
+    fn ExclusionsRow(self) sinty.ActionRow { cells.Read(self.cell, fn(data setupPageData) sinty.ActionRow { values.Must(data.exclusionsRow) }) }
+
+    fn SetExclusionsRow(self, value sinty.ActionRow) void { self.cell.Edit(fn(&data setupPageData) void capture(value) { data.exclusionsRow = .Some(value) }) }
+
+    fn FrequencyRow(self) sinty.SelectionRow { cells.Read(self.cell, fn(data setupPageData) sinty.SelectionRow { values.Must(data.frequencyRow) }) }
+
+    fn SetFrequencyRow(self, value sinty.SelectionRow) void { self.cell.Edit(fn(&data setupPageData) void capture(value) { data.frequencyRow = .Some(value) }) }
+
+    fn KeepRow(self) sinty.SpinRow { cells.Read(self.cell, fn(data setupPageData) sinty.SpinRow { values.Must(data.keepRow) }) }
+
+    fn SetKeepRow(self, value sinty.SpinRow) void { self.cell.Edit(fn(&data setupPageData) void capture(value) { data.keepRow = .Some(value) }) }
+
+    fn RetentionRow(self) sinty.SelectionRow { cells.Read(self.cell, fn(data setupPageData) sinty.SelectionRow { values.Must(data.retentionRow) }) }
+
+    fn SetRetentionRow(self, value sinty.SelectionRow) void { self.cell.Edit(fn(&data setupPageData) void capture(value) { data.retentionRow = .Some(value) }) }
+
+    fn BatteryRow(self) sinty.SwitchRow { cells.Read(self.cell, fn(data setupPageData) sinty.SwitchRow { values.Must(data.batteryRow) }) }
+
+    fn SetBatteryRow(self, value sinty.SwitchRow) void { self.cell.Edit(fn(&data setupPageData) void capture(value) { data.batteryRow = .Some(value) }) }
+
+    fn ThresholdRow(self) sinty.SpinRow { cells.Read(self.cell, fn(data setupPageData) sinty.SpinRow { values.Must(data.thresholdRow) }) }
+
+    fn SetThresholdRow(self, value sinty.SpinRow) void { self.cell.Edit(fn(&data setupPageData) void capture(value) { data.thresholdRow = .Some(value) }) }
+
+    fn DedupRow(self) sinty.SwitchRow { cells.Read(self.cell, fn(data setupPageData) sinty.SwitchRow { values.Must(data.dedupRow) }) }
+
+    fn SetDedupRow(self, value sinty.SwitchRow) void { self.cell.Edit(fn(&data setupPageData) void capture(value) { data.dedupRow = .Some(value) }) }
+
+    fn PassphraseRow(self) Option<sinty.EntryRow> { cells.Read(self.cell, fn(data setupPageData) Option<sinty.EntryRow> { data.passphraseRow }) }
+
+    fn SetPassphraseRow(self, value Option<sinty.EntryRow>) void { self.cell.Edit(fn(&data setupPageData) void capture(value) { data.passphraseRow = value }) }
+
+    fn Problem(self) sinty.Banner { cells.Read(self.cell, fn(data setupPageData) sinty.Banner { values.Must(data.problem) }) }
+
+    fn SetProblem(self, value sinty.Banner) void { self.cell.Edit(fn(&data setupPageData) void capture(value) { data.problem = .Some(value) }) }
+
+    fn RemotePlugin(self) String { cells.Read(self.cell, fn(data setupPageData) String { strings.Copy(data.remotePlugin) }) }
+
+    fn SetRemotePlugin(self, value String) void { self.cell.Edit(fn(&data setupPageData) void capture(value) { data.remotePlugin = strings.Copy(value) }) }
+
+    fn RemoteTarget(self) String { cells.Read(self.cell, fn(data setupPageData) String { strings.Copy(data.remoteTarget) }) }
+
+    fn SetRemoteTarget(self, value String) void { self.cell.Edit(fn(&data setupPageData) void capture(value) { data.remoteTarget = strings.Copy(value) }) }
+
+    fn Repository(self) String { cells.Read(self.cell, fn(data setupPageData) String { strings.Copy(data.repository) }) }
+
+    fn SetRepository(self, value String) void { self.cell.Edit(fn(&data setupPageData) void capture(value) { data.repository = strings.Copy(value) }) }
+
+    fn RepoExists(self) bool { cells.Read(self.cell, fn(data setupPageData) bool { data.repoExists }) }
+
+    fn SetRepoExists(self, value bool) void { self.cell.Edit(fn(&data setupPageData) void capture(value) { data.repoExists = value }) }
+
+    fn RepoEncrypted(self) bool { cells.Read(self.cell, fn(data setupPageData) bool { data.repoEncrypted }) }
+
+    fn SetRepoEncrypted(self, value bool) void { self.cell.Edit(fn(&data setupPageData) void capture(value) { data.repoEncrypted = value }) }
+
+    fn Inspected(self) bool { cells.Read(self.cell, fn(data setupPageData) bool { data.inspected }) }
+
+    fn SetInspected(self, value bool) void { self.cell.Edit(fn(&data setupPageData) void capture(value) { data.inspected = value }) }
+
+    fn RemoteFree(self) u64 { cells.Read(self.cell, fn(data setupPageData) u64 { data.remoteFree }) }
+
+    fn SetRemoteFree(self, value u64) void { self.cell.Edit(fn(&data setupPageData) void capture(value) { data.remoteFree = value }) }
+
+    fn RemoteTotal(self) u64 { cells.Read(self.cell, fn(data setupPageData) u64 { data.remoteTotal }) }
+
+    fn SetRemoteTotal(self, value u64) void { self.cell.Edit(fn(&data setupPageData) void capture(value) { data.remoteTotal = value }) }
+
+    fn EstimateBytes(self) u64 { cells.Read(self.cell, fn(data setupPageData) u64 { data.estimateBytes }) }
+
+    fn SetEstimateBytes(self, value u64) void { self.cell.Edit(fn(&data setupPageData) void capture(value) { data.estimateBytes = value }) }
+
+    fn EstimateDone(self) bool { cells.Read(self.cell, fn(data setupPageData) bool { data.estimateDone }) }
+
+    fn SetEstimateDone(self, value bool) void { self.cell.Edit(fn(&data setupPageData) void capture(value) { data.estimateDone = value }) }
+
+    fn InspectSerial(self) u32 { cells.Read(self.cell, fn(data setupPageData) u32 { data.inspectSerial }) }
+
+    fn SetInspectSerial(self, value u32) void { self.cell.Edit(fn(&data setupPageData) void capture(value) { data.inspectSerial = value }) }
+
+    fn SetsGroup(self) sinty.PreferencesGroup { cells.Read(self.cell, fn(data setupPageData) sinty.PreferencesGroup { values.Must(data.setsGroup) }) }
+
+    fn SetSetsGroup(self, value sinty.PreferencesGroup) void { self.cell.Edit(fn(&data setupPageData) void capture(value) { data.setsGroup = .Some(value) }) }
+
+    fn SetRows(self) cells.List<sit.WidgetRef> { cells.Read(self.cell, fn(data setupPageData) cells.List<sit.WidgetRef> { data.setRows.Clone() }) }
+
+    fn SetSetRows(self, value cells.List<sit.WidgetRef>) void { self.cell.Edit(fn(&data setupPageData) void capture(value) { data.setRows = value.Clone() }) }
+
+    fn CryptGroup(self) sinty.PreferencesGroup { cells.Read(self.cell, fn(data setupPageData) sinty.PreferencesGroup { values.Must(data.cryptGroup) }) }
+
+    fn SetCryptGroup(self, value sinty.PreferencesGroup) void { self.cell.Edit(fn(&data setupPageData) void capture(value) { data.cryptGroup = .Some(value) }) }
+
+    fn EncryptRow(self) sinty.SwitchRow { cells.Read(self.cell, fn(data setupPageData) sinty.SwitchRow { values.Must(data.encryptRow) }) }
+
+    fn SetEncryptRow(self, value sinty.SwitchRow) void { self.cell.Edit(fn(&data setupPageData) void capture(value) { data.encryptRow = .Some(value) }) }
+
+    fn SecretRow(self) sinty.EntryRow { cells.Read(self.cell, fn(data setupPageData) sinty.EntryRow { values.Must(data.secretRow) }) }
+
+    fn SetSecretRow(self, value sinty.EntryRow) void { self.cell.Edit(fn(&data setupPageData) void capture(value) { data.secretRow = .Some(value) }) }
+
+    fn AgainRow(self) sinty.EntryRow { cells.Read(self.cell, fn(data setupPageData) sinty.EntryRow { values.Must(data.againRow) }) }
+
+    fn SetAgainRow(self, value sinty.EntryRow) void { self.cell.Edit(fn(&data setupPageData) void capture(value) { data.againRow = .Some(value) }) }
+
+    fn CryptWarning(self) sinty.Banner { cells.Read(self.cell, fn(data setupPageData) sinty.Banner { values.Must(data.cryptWarning) }) }
+
+    fn SetCryptWarning(self, value sinty.Banner) void { self.cell.Edit(fn(&data setupPageData) void capture(value) { data.cryptWarning = .Some(value) }) }
+
+    fn SpaceGroup(self) sinty.PreferencesGroup { cells.Read(self.cell, fn(data setupPageData) sinty.PreferencesGroup { values.Must(data.spaceGroup) }) }
+
+    fn SetSpaceGroup(self, value sinty.PreferencesGroup) void { self.cell.Edit(fn(&data setupPageData) void capture(value) { data.spaceGroup = .Some(value) }) }
+
+    fn SpaceRow(self) sinty.ActionRow { cells.Read(self.cell, fn(data setupPageData) sinty.ActionRow { values.Must(data.spaceRow) }) }
+
+    fn SetSpaceRow(self, value sinty.ActionRow) void { self.cell.Edit(fn(&data setupPageData) void capture(value) { data.spaceRow = .Some(value) }) }
+
+    fn Poll(self) u32 { cells.Read(self.cell, fn(data setupPageData) u32 { data.poll }) }
+
+    fn SetPoll(self, value u32) void { self.cell.Edit(fn(&data setupPageData) void capture(value) { data.poll = value }) }
+
+    fn Fingerprint(self) String { cells.Read(self.cell, fn(data setupPageData) String { strings.Copy(data.fingerprint) }) }
+
+    fn SetFingerprint(self, value String) void { self.cell.Edit(fn(&data setupPageData) void capture(value) { data.fingerprint = strings.Copy(value) }) }
+
+    fn Checks(self) cells.Map<String, sit.Image> { cells.Read(self.cell, fn(data setupPageData) cells.Map<String, sit.Image> { data.checks.Clone() }) }
+
+    fn SetChecks(self, value cells.Map<String, sit.Image>) void { self.cell.Edit(fn(&data setupPageData) void capture(value) { data.checks = value.Clone() }) }
+
+    fn App(self) BackupsApp { cells.Read(self.cell, fn(data setupPageData) BackupsApp { data.app.Clone() }) }
+
+    fn SetApp(self, value BackupsApp) void { self.cell.Edit(fn(&data setupPageData) void capture(value) { data.app = value.Clone() }) }
+
+    fn CanCommit(self) bool { cells.Read(self.cell, fn(data setupPageData) bool { data.canCommit }) }
+
+    fn SetCanCommit(self, value bool) void {
+        if self.CanCommit() == value return
+        self.cell.Edit(fn(&data setupPageData) void capture(value) { data.canCommit = value })
+        self.EmitNotice("can-commit")
+    }
+
+    fn OnFinished(self, $handler fn() void) u64 { cells.Read(self.cell, fn(data setupPageData) cells.Signal<bool> { data.finishedEvent.Clone() }).Connect(fn(_value bool) void capture($handler) { handler() }) }
+
+    fn EmitFinished(self) void { cells.Read(self.cell, fn(data setupPageData) cells.Signal<bool> { data.finishedEvent.Clone() }).Emit(true) }
+
+    fn ForgetFinished(self, id u64) void { cells.Read(self.cell, fn(data setupPageData) cells.Signal<bool> { data.finishedEvent.Clone() }).Disconnect(id) }
+
+    fn OnExclusionsRequested(self, $handler fn() void) u64 { cells.Read(self.cell, fn(data setupPageData) cells.Signal<bool> { data.exclusionsRequestedEvent.Clone() }).Connect(fn(_value bool) void capture($handler) { handler() }) }
+
+    fn EmitExclusionsRequested(self) void { cells.Read(self.cell, fn(data setupPageData) cells.Signal<bool> { data.exclusionsRequestedEvent.Clone() }).Emit(true) }
+
+    fn ForgetExclusionsRequested(self, id u64) void { cells.Read(self.cell, fn(data setupPageData) cells.Signal<bool> { data.exclusionsRequestedEvent.Clone() }).Disconnect(id) }
+
+    fn OnNotice(self, $handler fn(String) void) u64 { cells.Read(self.cell, fn(data setupPageData) cells.Signal<String> { data.noticeEvent.Clone() }).Connect($handler) }
+
+    fn EmitNotice(self, property String) void { cells.Read(self.cell, fn(data setupPageData) cells.Signal<String> { data.noticeEvent.Clone() }).Emit(property) }
+
+    fn ForgetNotice(self, id u64) void { cells.Read(self.cell, fn(data setupPageData) cells.Signal<String> { data.noticeEvent.Clone() }).Disconnect(id) }
+
+    /// Calls the handler each time this property is set.
+    fn OnNotify(self, name String, $handler fn() void) u64 {
+        const wanted = strings.Copy(name)
+        self.OnNotice(fn(property String) void capture($handler, $wanted) { if property == wanted { handler() } })
+    }
+
+    fn OnCanCommit(self, $handler fn() void) u64 { self.OnNotify("can-commit", $handler) }
+
+    fn DisconnectHandler(self, id u64) void {
+        cells.Read(self.cell, fn(data setupPageData) cells.Signal<bool> { data.finishedEvent.Clone() }).Disconnect(id)
+        cells.Read(self.cell, fn(data setupPageData) cells.Signal<bool> { data.exclusionsRequestedEvent.Clone() }).Disconnect(id)
+        cells.Read(self.cell, fn(data setupPageData) cells.Signal<String> { data.noticeEvent.Clone() }).Disconnect(id)
+    }
+
+    fn SetupKind(self) String {
+        return self.Kind()
+    }
+
+    fn RemoteKind(self) bool {
+        return self.Kind() == "cloud" || self.Kind() == "remote"
+    }
+
+    fn StartPolling(self) void {
+        if self.Poll() != 0 || self.Kind() == "folder" || self.RemoteKind() return
+        const owner = self.Clone()
+        self.SetPoll(sit.AddTimeoutSeconds(0, 3, fn() bool capture($owner) {
+            owner.RefreshDestinations(false)
+            return true
+        }))
+    }
+
+    fn StopPolling(self) void {
+        if self.Poll() != 0 {
+            discard sit.RemoveSource(self.Poll())
+        }
+        self.SetPoll(0)
+    }
+
+    fn BeginSetup(self, kind String) void {
+        self.SetKind(strings.Copy(kind))
+        self.SetTarget("")
+        self.SetTargetName("")
+        self.SetTargetEncrypted(false)
+        self.SetTargetLocked(false)
+        self.SetFingerprint("")
+        self.Problem().Root.SetVisible(false)
+        self.ResetRemote()
+        if kind == "disk" {
+            self.Heading().SetLabel(tr("Choose a Backup Disk"))
+            self.Intro().SetLabel(tr("Backups start whenever the disk is connected. A disk used only for backups works best."))
+            self.DestGroup().SetTitle(tr("Disks"))
+        }
+        if kind == "cloud" {
+            self.Heading().SetLabel(tr("Choose an Online Account"))
+            self.Intro().SetLabel(tr("Accounts with Files on in Settings, Online Accounts. Unchanged files upload once; interrupted uploads resume."))
+            self.DestGroup().SetTitle(tr("Online Accounts"))
+        }
+        if kind == "remote" {
+            self.Heading().SetLabel(tr("Choose a Storage Service"))
+            self.Intro().SetLabel(tr("Services added by installed backup plugins. Unchanged files are uploaded only once."))
+            self.DestGroup().SetTitle(tr("Services"))
+        }
+        if kind == "network" {
+            self.Heading().SetLabel(tr("Choose a Network Share"))
+            self.Intro().SetLabel(tr("Connect to the share in Files first. Backups run while it is connected."))
+            self.DestGroup().SetTitle(tr("Network Shares"))
+        }
+        if kind != "disk" && kind != "cloud" && kind != "remote" && kind != "network" {
+            self.Heading().SetLabel(tr("Choose a Backup Folder"))
+            self.Intro().SetLabel(tr("A folder on another disk keeps your files safe if this one fails."))
+            self.DestGroup().SetTitle(tr("Folder"))
+        }
+        const current = self.App().Settings().GetString("frequency")
+        const labels = cells.TextsOf([tr("Every Hour"), tr("Every Day"), tr("Every Week"), tr("Only When I Ask")])
+        for i in range(0, SetupPageFrequencies().Size(), 1) {
+            if SetupPageFrequencies().At(i) == current {
+                self.FrequencyRow().SetCurrentValue(labels.At(i))
+            }
+        }
+        self.KeepRow().Spin.SetValue(f64.From(self.App().Settings().GetInt("keep-last")))
+        self.ThresholdRow().Spin.SetValue(f64.From(self.App().Settings().GetInt("battery-threshold")))
+        const kept = cells.TextsOf([tr("Hourly, Daily and Weekly"), tr("A Fixed Number")])
+        const mode = self.App().Settings().GetString("retention")
+        for i in range(0, SetupPageRetentions().Size(), 1) {
+            if SetupPageRetentions().At(i) == mode {
+                self.RetentionRow().SetCurrentValue(kept.At(i))
+            }
+        }
+        self.SyncRetention()
+        self.RefreshDestinations(true)
+        const owner = self.Clone()
+        fibers.Start(fn() void capture($owner) {
+            owner.RefreshProviders()
+        })
+        self.RefreshExclusions()
+        self.UpdateCommit()
+    }
+
+    fn ResetRemote(self) void {
+        self.SetRemotePlugin("")
+        self.SetRemoteTarget("")
+        self.SetRepository("")
+        self.SetRepoExists(false)
+        self.SetRepoEncrypted(false)
+        self.SetInspected(false)
+        self.SetRemoteFree(0)
+        self.SetRemoteTotal(0)
+        self.SetInspectSerial(values.AddU32(self.InspectSerial(), 1))
+        for r in self.SetRows().Items() {
+            self.SetsGroup().RemoveRow(r)
+        }
+        self.SetRows().Clear()
+        self.SetsGroup().Root.SetVisible(false)
+        self.CryptGroup().Root.SetVisible(false)
+        self.CryptWarning().Root.SetVisible(false)
+        self.SpaceGroup().Root.SetVisible(false)
+        self.SecretRow().Entry.SetText("")
+        self.AgainRow().Entry.SetText("")
+        self.EncryptRow().SetActive(self.App().Settings().GetBoolean("encrypt-remote"))
+    }
+
+    fn SyncEncryption(self) void {
+        const show = self.RemotePlugin() != "" && self.Inspected()
+        self.CryptGroup().Root.SetVisible(show)
+        if !show {
+            self.CryptWarning().Root.SetVisible(false)
+            self.UpdateCommit()
+            return
+        }
+        if self.RepoExists() {
+            self.EncryptRow().SetActive(self.RepoEncrypted())
+            self.EncryptRow().Action.Row.SetSensitive(false)
+            self.EncryptRow().Action.SetSubtitle(tr("These backups are encrypted. Enter their passphrase to use them.") if self.RepoEncrypted() else tr("These backups were made without encryption"))
+            self.SecretRow().Action().SetTitle(tr("Passphrase of These Backups"))
+            self.SecretRow().Row.SetVisible(self.RepoEncrypted())
+            self.AgainRow().Row.SetVisible(false)
+            self.CryptWarning().Root.SetVisible(false)
+        } else {
+            self.EncryptRow().Action.Row.SetSensitive(true)
+            self.EncryptRow().Action.SetSubtitle(tr("Encrypted on this computer before upload"))
+            self.SecretRow().Action().SetTitle(tr("Passphrase"))
+            self.SecretRow().Row.SetVisible(self.EncryptRow().GetActive())
+            self.AgainRow().Row.SetVisible(self.EncryptRow().GetActive())
+            self.CryptWarning().Root.SetVisible(self.EncryptRow().GetActive())
+        }
+        self.UpdateCommit()
+    }
+
+    fn SyncSpace(self) void {
+        if self.RemotePlugin() == "" || !self.EstimateDone() {
+            self.SpaceGroup().Root.SetVisible(false)
+            return
+        }
+        self.SpaceGroup().Root.SetVisible(true)
+        self.SpaceRow().SetTitle(tr("Next Backup") if self.RepoExists() else tr("First Backup"))
+        const need = tr("Only files that changed since the last backup are uploaded") if self.RepoExists() else i18n.Fill1(tr("About %s to upload"), gio.FormatSize(self.EstimateBytes()))
+        if self.RemoteTotal() > 0 {
+            self.SpaceRow().SetSubtitle(i18n.Fill3(tr("%s. %s free of %s in the account."), need, gio.FormatSize(self.RemoteFree()), gio.FormatSize(self.RemoteTotal())))
+            self.SpaceRow().SetIconName("dialog-warning-symbolic" if !self.RepoExists() && self.EstimateBytes() > self.RemoteFree() else "drive-harddisk-symbolic")
+            if !self.RepoExists() && self.EstimateBytes() > self.RemoteFree() {
+                self.SpaceRow().SetSubtitle(i18n.Fill2(tr("About %s to upload, but only %s is free in the account. Exclude large folders or free some space first."), gio.FormatSize(self.EstimateBytes()), gio.FormatSize(self.RemoteFree())))
+            }
+        } else {
+            self.SpaceRow().SetSubtitle(need + ".")
+        }
+    }
+
+    fn RunEstimate(self) void {
+        if self.EstimateDone() || self.App().Daemon().IsNull() return
+        var failure Option<values.Fault> = .None
+        while true {
+            const e = self.App().Daemon().Estimate() else fault {
+                failure = .Some(fault)
+                break
+            }
+            self.SetEstimateBytes(GetU64(e, "bytes"))
+            self.SetEstimateDone(true)
+            break
+        }
+        match failure {
+            Some(err): {
+                values.Warn("Backups: " + ErrorText(err))
+            }
+            None: {}
+        }
+        self.SyncSpace()
+    }
+
+    fn Inspect(self, plugin String, targetId String) void {
+        self.SetInspectSerial(values.AddU32(self.InspectSerial(), 1))
+        const serial = self.InspectSerial()
+        self.SetInspected(false)
+        for r in self.SetRows().Items() {
+            self.SetsGroup().RemoveRow(r)
+        }
+        self.SetRows().Clear()
+        self.SetsGroup().Root.SetVisible(false)
+        self.SyncEncryption()
+        var info = cells.NullMap<String, appcore.Variant>()
+        var failure Option<values.Fault> = .None
+        while true {
+            const answered = self.App().Daemon().InspectRemote(plugin, targetId) else fault {
+                failure = .Some(fault)
+                break
+            }
+            info = answered.Clone()
+            break
+        }
+        match failure {
+            Some(e): {
+                if serial != self.InspectSerial() return
+                self.Problem().SetTitle(i18n.Fill1(tr("The account cannot be read: %s"), ErrorText(e)))
+                self.Problem().Root.SetVisible(true)
+                return
+            }
+            None: {}
+        }
+        if serial != self.InspectSerial() return
+        self.Problem().Root.SetVisible(false)
+        self.SetRemoteTotal(GetU64(info, "total"))
+        self.SetRemoteFree(GetU64(info, "free"))
+        const mine = GetStr(info, "this-computer", "")
+        const sets = values.ValueOr<appcore.Variant>(info.Get("repositories"), appcore.NoVariant())
+        const found = cells.Handles<cells.Map<String, appcore.Variant>>()
+        if !sets.IsNull() {
+            var i u64 = 0
+            while i < values.UlongOfI32(sets.NChildren()) {
+                const t = cells.TextMap<appcore.Variant>(fn(value appcore.Variant) appcore.Variant { value.Clone() })
+                const iter = appcore.NewVariantIter(sets.GetChildValue(values.IntOfU64(i)))
+                var k Option<String> = .None
+                var v = appcore.NoVariant()
+                while true {
+                    const entry = iter.NextValue()
+                    if !entry.IsNull() {
+                        k = .Some(entry.GetChildValue(0).GetString())
+                        v = entry.GetChildValue(1).GetVariant()
+                    }
+                    if !(!entry.IsNull()) break
+                    t.Set(cells.OrEmpty(k), v.Clone())
+                }
+                found.Add(t.Clone())
+                i = values.AddU64(i, 1)
+            }
+        }
+        var mineExists = false
+        for t in found.Items() {
+            if GetBool(t, "this-computer", false) {
+                mineExists = true
+            }
+        }
+        const checksByName = cells.TextMap<sit.Image>(fn(value sit.Image) sit.Image { value })
+        const encryptedByName = cells.TextMap<bool>(fn(value bool) bool { value })
+        const existsByName = cells.TextMap<bool>(fn(value bool) bool { value })
+        var order = cells.TextsOf([strings.Copy(mine)])
+        encryptedByName.Set(strings.Copy(mine), false)
+        existsByName.Set(strings.Copy(mine), false)
+        for t2 in found.Items() {
+            const name = GetStr(t2, "name", "")
+            encryptedByName.Set(strings.Copy(name), GetBool(t2, "encrypted", false))
+            existsByName.Set(strings.Copy(name), true)
+            if name != mine {
+                order.Add(strings.Copy(name))
+            }
+        }
+        self.SetRepository("")
+        self.SetRepoExists(mineExists)
+        self.SetRepoEncrypted(values.ValueOr<bool>(encryptedByName.Get(mine), false))
+        if found.Size() > 0 && !(found.Size() == 1 && mineExists) {
+            for name in order.Items() {
+                const isMine = name == mine
+                const title = tr("This Computer") if isMine else i18n.Fill1(tr("Backups of %s"), name)
+                var subtitle = (i18n.Fill1(tr("Continue the backups of %s"), name) if values.ValueOr<bool>(existsByName.Get(name), false) else i18n.Fill1(tr("Start new backups for %s"), name)) if isMine else tr("Restore them on this computer, then keep backing up into them")
+                if values.ValueOr<bool>(encryptedByName.Get(name), false) {
+                    subtitle += " · " + tr("Encrypted")
+                }
+                const row = sinty.NewActionRow(title, subtitle)
+                row.SetIconName("computer-symbolic" if isMine else "document-open-recent-symbolic")
+                const row2 = row
+                const check = sit.NewImageFromIconName("object-select-symbolic")
+                check.SetValign(sit.Align.Center)
+                check.AddCssClass("accent")
+                check.SetVisible(isMine)
+                checksByName.Set(strings.Copy(name), check)
+                row2.AddSuffix(check)
+                row2.Row.SetActivatable(true)
+                const chosen = strings.Copy(name)
+                const owner = self.Clone()
+                const chosen2 = strings.Copy(chosen)
+                const mine2 = strings.Copy(mine)
+                const existsByName2 = existsByName.Clone()
+                const encryptedByName2 = encryptedByName.Clone()
+                const checksByName2 = checksByName.Clone()
+                discard row2.OnActivated(fn() void capture($owner, $chosen2, $mine2, $existsByName2, $encryptedByName2, $checksByName2) {
+                    owner.SetRepository("" if strings.Equal(chosen2, mine2) else strings.Copy(chosen2))
+                    owner.SetRepoExists(values.ValueOr<bool>(existsByName2.Get(chosen2), false))
+                    owner.SetRepoEncrypted(values.ValueOr<bool>(encryptedByName2.Get(chosen2), false))
+                    showChosen(checksByName2, chosen2)
+                    owner.SecretRow().Entry.SetText("")
+                    owner.AgainRow().Entry.SetText("")
+                    owner.SyncEncryption()
+                    owner.SyncSpace()
+                })
+                self.SetsGroup().AddRow(row2.AsWidget())
+                self.SetRows().Add(row2.AsWidget())
+            }
+            self.SetsGroup().Root.SetVisible(true)
+        }
+        self.SetInspected(true)
+        self.SyncEncryption()
+        self.SyncSpace()
+        const owner = self.Clone()
+        fibers.Start(fn() void capture($owner) {
+            owner.RunEstimate()
+        })
+    }
+
+    fn SyncRetention(self) void {
+        const fixedCount = self.App().Settings().GetString("retention") == "keep-last"
+        self.KeepRow().Row.SetVisible(fixedCount)
+        self.RetentionRow().Expander.Action.SetSubtitle(tr("Only the latest backups, up to the number below") if fixedCount else tr("Every hour for a day, every day for a month, every week before that"))
+    }
+
+    fn RefreshExclusions(self) void {
+        const n = self.App().Settings().GetStrv("exclusions").Size()
+        self.ExclusionsRow().SetSubtitle(tr("Nothing is excluded") if n == 0 else i18n.Fill1(i18n.TrNIn("singularity-backups", "%d rule", "%d rules", n), format.I32(n)))
+    }
+
+    fn RefreshProviders(self) void {
+        if self.App().Daemon().IsNull() return
+        var providers = cells.Handles<cells.Map<String, appcore.Variant>>()
+        var failure Option<values.Fault> = .None
+        while true {
+            const answered = self.App().Daemon().ListProviders() else fault {
+                failure = .Some(fault)
+                break
+            }
+            providers = answered.Clone()
+            break
+        }
+        match failure {
+            Some(e): {
+                values.Warn("Backups: " + ErrorText(e))
+            }
+            None: {}
+        }
+        for r in self.WhatRows().Items() {
+            self.WhatGroup().RemoveRow(r)
+        }
+        self.WhatRows().Clear()
+        const enabled = self.App().Settings().GetStrv("providers")
+        for p in providers.Items() {
+            const id = GetStr(p, "id", "")
+            const available = GetBool(p, "available", false)
+            if !available && !GetBool(p, "plugin", false) continue
+            const subtitle = GetStr(p, "description", "") if available else GetStr(p, "reason", tr("Not available on this system"))
+            const row = sinty.NewSwitchRow(GetStr(p, "title", ""), subtitle, available && (id == "userdata" || enabled.Contains(id)))
+            row.Action.SetIconName(GetStr(p, "icon", ""))
+            row.Action.Row.SetSensitive(available)
+            if id == "userdata" {
+                row.Switch.SetSensitive(false)
+            } else {
+                const owner = self.Clone()
+                const id2 = strings.Copy(id)
+                row.OnActiveChanged(fn() void capture($owner, $id2, row) {
+                    var list = cells.Texts()
+                    for e in owner.App().Settings().GetStrv("providers").Items() {
+                        if !strings.Equal(e, id2) {
+                            list.Add(strings.Copy(e))
+                        }
+                    }
+                    if row.GetActive() {
+                        list.Add(strings.Copy(id2))
+                    }
+                    discard owner.App().Settings().SetStrv("providers", list)
+                })
+            }
+            self.WhatGroup().AddRow(row.AsWidget())
+            self.WhatRows().Add(row.AsWidget())
+        }
+        self.WhatGroup().AddRow(self.ExclusionsRow().AsWidget())
+        self.WhatRows().Add(self.ExclusionsRow().AsWidget())
+    }
+
+    fn ClearDestRows(self) void {
+        for r in self.DestRows().Items() {
+            self.DestGroup().RemoveRow(r)
+        }
+        self.DestRows().Clear()
+        self.SetPassphraseRow(.None)
+        self.Checks().Clear()
+    }
+
+    fn RefreshDestinations(self, force bool) void {
+        if self.App().Daemon().IsNull() return
+        if self.Kind() == "folder" {
+            if !force return
+            self.ClearDestRows()
+            const row = sinty.NewActionRow(tr("Backup Folder"), self.Target() if self.Target() != "" else tr("No folder chosen yet"))
+            row.SetIconName("folder")
+            const row2 = row
+            const choose = sit.NewButtonWithLabel(tr("Choose…"))
+            choose.SetValign(sit.Align.Center)
+            const owner2 = self.Clone()
+            discard choose.OnClicked(fn() void capture($owner2) {
+                const owner = owner2.Clone()
+                fibers.Start(fn() void capture($owner) {
+                    owner.ChooseFolder()
+                })
+            })
+            row2.AddSuffix(choose)
+            self.DestGroup().AddRow(row2.AsWidget())
+            self.DestRows().Add(row2.AsWidget())
+            return
+        }
+        const owner = self.Clone()
+        fibers.Start(fn() void capture($owner, force) {
+            owner.LoadDestinations(force)
+        })
+    }
+
+    fn LoadDestinations(self, force bool) void {
+        var all = cells.Handles<cells.Map<String, appcore.Variant>>()
+        var failure Option<values.Fault> = .None
+        while true {
+            if self.Kind() != "remote" {
+                const answered = self.App().Daemon().ListDestinations() else fault {
+                    failure = .Some(fault)
+                    break
+                }
+                all = answered.Clone()
+            }
+            if self.RemoteKind() {
+                const remote = self.App().Daemon().ListRemoteDestinations() else fault {
+                    failure = .Some(fault)
+                    break
+                }
+                for place in remote.Items() {
+                    const cloud = GetStr(place, "plugin", "") == "cloud"
+                    if cloud == (self.Kind() == "cloud") { all.Add(place.Clone()) }
+                }
+            }
+            break
+        }
+        match failure {
+            Some(e): {
+                values.Warn("Backups: " + ErrorText(e))
+            }
+            None: {}
+        }
+        const shown = cells.Handles<cells.Map<String, appcore.Variant>>()
+        const key = cells.NewWriter()
+        for d in all.Items() {
+            const dk = GetStr(d, "kind", "")
+            if dk != self.Kind() && !(dk == "plugin" && self.RemoteKind()) continue
+            shown.Add(d.Clone())
+            key.Append(GetStr(d, "id", "") + "|" + GetStr(d, "mount-point", "") + "|" + format.Bool(GetBool(d, "locked", false)) + "|" + GetStr(d, "fstype", "") + ";")
+        }
+        if !force && key.Text() == self.Fingerprint() return
+        self.SetFingerprint(key.Text())
+        self.ClearDestRows()
+        if shown.Size() == 0 {
+            const empty = sinty.NewStatusPage("", "", "")
+            empty.SetCompact(true)
+            if self.Kind() == "disk" {
+                empty.SetIconName("drive-harddisk-usb")
+                empty.SetTitle(tr("No Disks Found"))
+                empty.SetDescription(tr("No external disk."))
+            } else {
+                if self.Kind() == "cloud" {
+                    empty.SetIconName("folder-cloud")
+                    empty.SetTitle(tr("No Online Accounts With Files"))
+                    empty.SetDescription(tr("Add an account in Settings, Online Accounts, and switch on Files."))
+                } else {
+                    if self.Kind() == "remote" {
+                        empty.SetIconName("application-x-addon")
+                        empty.SetTitle(tr("No Services Available"))
+                        empty.SetDescription(tr("No locations from backup plugins."))
+                    } else {
+                        empty.SetIconName("folder-remote")
+                        empty.SetTitle(tr("No Network Shares Connected"))
+                        empty.SetDescription(tr("Open the share in Files, or choose its folder below."))
+                    }
+                }
+            }
+            const holder = sit.NewListBoxRow()
+            holder.SetActivatable(false)
+            holder.SetSelectable(false)
+            holder.SetChild(empty.Root)
+            self.DestGroup().AddRow(holder)
+            self.DestRows().Add(holder.AsWidget())
+        }
+        for d2 in shown.Items() {
+            self.AddDestinationRow(d2)
+        }
+        if self.Kind() == "network" {
+            const row = sinty.NewActionRow(tr("Other Folder"), self.Target() if self.Target() != "" && !self.TargetListed(shown) else tr("A share mounted somewhere else"))
+            row.SetIconName("folder-remote")
+            const other = row
+            const choose = sit.NewButtonWithLabel(tr("Choose…"))
+            choose.SetValign(sit.Align.Center)
+            const owner2 = self.Clone()
+            discard choose.OnClicked(fn() void capture($owner2) {
+                const owner = owner2.Clone()
+                fibers.Start(fn() void capture($owner) {
+                    owner.ChooseFolder()
+                })
+            })
+            other.AddSuffix(choose)
+            self.DestGroup().AddRow(other.AsWidget())
+            self.DestRows().Add(other.AsWidget())
+        }
+        self.UpdateCommit()
+    }
+
+    fn TargetListed(self, shown cells.List<cells.Map<String, appcore.Variant>>) bool {
+        for d in shown.Items() {
+            if GetStr(d, "mount-point", "") == self.Target() || GetStr(d, "id", "") == self.Target() return true
+        }
+        return false
+    }
+
+    fn AddRemoteRow(self, d cells.Map<String, appcore.Variant>) void {
+        const name = GetStr(d, "name", "")
+        const plugin = GetStr(d, "plugin", "")
+        const targetId = GetStr(d, "id", "")
+        const id = plugin + "|" + targetId
+        const usable = GetBool(d, "available", true)
+        var facts = cells.Texts()
+        if GetStr(d, "detail", "") != "" {
+            facts.Add(GetStr(d, "detail", ""))
+        }
+        const size = GetU64(d, "size")
+        if size > 0 {
+            facts.Add(i18n.Fill2(tr("%s free of %s"), gio.FormatSize(GetU64(d, "free")), gio.FormatSize(size)))
+        }
+        if !usable && GetStr(d, "reason", "") != "" {
+            facts.Add(GetStr(d, "reason", ""))
+        }
+        const row = sinty.NewActionRow(name, cells.Join(" · ", facts))
+        row.SetIconName(GetStr(d, "icon", "folder-cloud"))
+        const row2 = row
+        if self.Kind() == "remote" && GetStr(d, "plugin-name", "") != "" {
+            row2.SetTitle(name + ", " + GetStr(d, "plugin-name", ""))
+        }
+        row2.Row.SetSensitive(usable)
+        const check = sit.NewImageFromIconName("object-select-symbolic")
+        check.SetValign(sit.Align.Center)
+        check.AddCssClass("accent")
+        check.SetVisible(self.Target() == id)
+        self.Checks().Set(strings.Copy(id), check)
+        row2.AddSuffix(check)
+        row2.Row.SetActivatable(usable)
+        const owner2 = self.Clone()
+        const id2 = strings.Copy(id)
+        const name2 = strings.Copy(name)
+        const plugin3 = strings.Copy(plugin)
+        const targetId3 = strings.Copy(targetId)
+        discard row2.OnActivated(fn() void capture($owner2, $id2, $name2, $plugin3, $targetId3) {
+            if strings.Equal(owner2.Target(), id2) return
+            owner2.SetTarget(strings.Copy(id2))
+            owner2.SetTargetName(strings.Copy(name2))
+            owner2.SetRemotePlugin(strings.Copy(plugin3))
+            owner2.SetRemoteTarget(strings.Copy(targetId3))
+            showChosen(owner2.Checks(), id2)
+            const owner = owner2.Clone()
+            const plugin2 = strings.Copy(plugin3)
+            const targetId2 = strings.Copy(targetId3)
+            fibers.Start(fn() void capture($owner, $plugin2, $targetId2) {
+                owner.Inspect(plugin2, targetId2)
+            })
+            owner2.UpdateCommit()
+        })
+        self.DestGroup().AddRow(row2.AsWidget())
+        self.DestRows().Add(row2.AsWidget())
+    }
+
+    fn ChooseDestination(self, id String, name String, encrypted bool, locked bool) void {
+        self.ResetRemote()
+        self.SetTarget(strings.Copy(id))
+        self.SetTargetName(strings.Copy(name))
+        self.SetTargetEncrypted(encrypted)
+        self.SetTargetLocked(locked)
+        showChosen(self.Checks(), id)
+        self.SyncPassphrase()
+        self.UpdateCommit()
+    }
+
+    fn AddDestinationRow(self, d cells.Map<String, appcore.Variant>) void {
+        if GetStr(d, "kind", "") == "plugin" {
+            self.AddRemoteRow(d)
+            return
+        }
+        const name = GetStr(d, "name", "")
+        const id = GetStr(d, "id", "") if self.Kind() == "disk" else GetStr(d, "mount-point", "")
+        const encrypted = GetBool(d, "encrypted", false)
+        const locked = GetBool(d, "locked", false)
+        const usable = GetBool(d, "can-hold-backups", false) && (self.Kind() != "disk" || id != "")
+        const facts = values.NewVar<cells.List<String>>(cells.Texts(), fn(value cells.List<String>) cells.List<String> { value.Clone() })
+        const size = GetU64(d, "size")
+        const free = GetU64(d, "free")
+        if size > 0 {
+            facts.Get().Add(i18n.Fill2(tr("%s, %s free"), gio.FormatSize(size), gio.FormatSize(free)) if free > 0 else gio.FormatSize(size))
+        }
+        if GetBool(d, "has-backups", false) {
+            facts.Get().Add(tr("Has backups"))
+        }
+        if encrypted {
+            facts.Get().Add(tr("Encrypted, locked") if locked else tr("Encrypted"))
+        }
+        if !usable {
+            facts.Get().Add(tr("Must be erased before it can hold backups"))
+        } else {
+            if !GetBool(d, "supports-links", false) {
+                facts.Get().Add(tr("Files are stored once and shared between backups"))
+            }
+        }
+        const icon = ("drive-harddisk-usb" if GetBool(d, "removable", false) else "drive-harddisk") if self.Kind() == "disk" else ("folder-cloud" if self.Kind() == "cloud" else "folder-remote")
+        const row = sinty.NewActionRow(name, cells.Join(" · ", facts.Get()))
+        row.SetIconName(icon)
+        const row2 = row
+        if usable {
+            const check = sit.NewImageFromIconName("object-select-symbolic")
+            check.SetValign(sit.Align.Center)
+            check.AddCssClass("accent")
+            check.SetVisible(self.Target() == id)
+            self.Checks().Set(strings.Copy(id), check)
+            row2.AddSuffix(check)
+            row2.Row.SetActivatable(true)
+            const device = GetStr(d, "device", "")
+            const health = values.NewVar<Option<sinty.DriveHealth>>(.None, sharedHealth)
+            if self.Kind() == "disk" && device != "" {
+                const device2 = strings.Copy(device)
+                const health2 = health.Clone()
+                const facts2 = facts.Clone()
+                sinty.DriveHealthLookup(
+                    device2,
+                    fn(found Option<sinty.DriveHealth>, _problem String) void capture($health2, row2, $facts2) {
+                        match found {
+                            Some(state): {
+                                health2.Set(.Some(state.Clone()))
+                                if !sinty.DriveHealthTroubled(state) return
+                                row2.SetSubtitle(cells.Join(" · ", facts2.Get()) + " · " + sinty.DriveHealthSummary(state))
+                                const mark = sit.NewImageFromIconName(sinty.DriveHealthIcon(state))
+                                mark.SetValign(sit.Align.Center)
+                                row2.AddSuffix(mark)
+                            }
+                            None: {}
+                        }
+                    }
+                )
+            }
+            const health2 = health.Clone()
+            const owner2 = self.Clone()
+            const id3 = strings.Copy(id)
+            const name3 = strings.Copy(name)
+            discard row2.OnActivated(fn() void capture($health2, $owner2, $id3, $name3, encrypted, locked) {
+                const state = health2.Get() else {
+                    owner2.ChooseDestination(id3, name3, encrypted, locked)
+                    return
+                }
+                if sinty.DriveHealthTroubled(state) && owner2.Target() != id3 {
+                    const dialog = sinty.NewApplicationConfirmDialog(
+                        owner2.App().Native(),
+                        fill("Keep Backups on “%s”?", name3),
+                        sinty.DriveHealthIcon(state),
+                        sinty.DriveHealthExplain(state) + "\n\n" + tr("Backups on this disk may be lost when you need them. Another disk is safer."),
+                        tr("Use Anyway"),
+                        sinty.ConfirmActionStyle.Destructive
+                    )
+                    OverWindow(owner2.App(), dialog)
+                    const owner = owner2.Clone()
+                    const id2 = strings.Copy(id3)
+                    const name2 = strings.Copy(name3)
+                    dialog.OnResponse(fn(answer sinty.ConfirmResponse) void capture($owner, $id2, $name2, encrypted, locked) {
+                        match answer {
+                            Primary: { owner.ChooseDestination(id2, name2, encrypted, locked) }
+                            _: {}
+                        }
+                    })
+                    dialog.Present()
+                    return
+                }
+                owner2.ChooseDestination(id3, name3, encrypted, locked)
+            })
+        }
+        if self.Kind() == "disk" && GetStr(d, "object", "") != "" {
+            const erase = sit.NewButtonWithLabel(tr("Erase…") if usable else tr("Erase for Backups…"))
+            erase.SetValign(sit.Align.Center)
+            if !usable {
+                erase.AddCssClass("suggested-action")
+            }
+            const objectPath = GetStr(d, "object", "")
+            const owner = self.Clone()
+            const objectPath2 = strings.Copy(objectPath)
+            const name2 = strings.Copy(name)
+            discard erase.OnClicked(fn() void capture($owner, $objectPath2, $name2) {
+                owner.ConfirmErase(objectPath2, name2)
+            })
+            row2.AddSuffix(erase)
+        }
+        self.DestGroup().AddRow(row2.AsWidget())
+        self.DestRows().Add(row2.AsWidget())
+    }
+
+    fn SyncPassphrase(self) void {
+        if !self.PassphraseRow().IsNone() {
+            self.DestGroup().RemoveRow(values.Must(self.PassphraseRow()).AsWidget())
+            discard self.DestRows().Remove(values.Must(self.PassphraseRow()).AsWidget())
+            self.SetPassphraseRow(.None)
+        }
+        if !(self.Kind() == "disk" && self.TargetEncrypted() && self.TargetLocked()) return
+        self.SetPassphraseRow(.Some(sinty.NewPasswordRow(tr("Disk Passphrase"), "")))
+        const owner = self.Clone()
+        values.Must(self.PassphraseRow()).OnChanged(fn() void capture($owner) {
+            owner.UpdateCommit()
+        })
+        self.DestGroup().AddRow(values.Must(self.PassphraseRow()).AsWidget())
+        self.DestRows().Add(values.Must(self.PassphraseRow()).AsWidget())
+    }
+
+    fn UpdateCommit(self) void {
+        var ok = self.Target() != ""
+        if !self.PassphraseRow().IsNone() && values.Must(self.PassphraseRow()).Entry.GetText() == "" {
+            ok = false
+        }
+        if self.RemotePlugin() != "" {
+            if !self.Inspected() {
+                ok = false
+            } else {
+                if self.RepoExists() && self.RepoEncrypted() && self.SecretRow().Entry.GetText() == "" {
+                    ok = false
+                } else {
+                    if !self.RepoExists() && self.EncryptRow().GetActive() && (cells.Length(self.SecretRow().Entry.GetText()) < 8 || self.SecretRow().Entry.GetText() != self.AgainRow().Entry.GetText()) {
+                        ok = false
+                    }
+                }
+            }
+        }
+        if self.RemotePlugin() != "" && self.Inspected() && !self.RepoExists() && self.EncryptRow().GetActive() {
+            self.AgainRow().Action().SetSubtitle(tr("Use at least 8 characters") if self.SecretRow().Entry.GetText() != "" && cells.Length(self.SecretRow().Entry.GetText()) < 8 else (tr("The passphrases do not match") if self.AgainRow().Entry.GetText() != "" && self.SecretRow().Entry.GetText() != self.AgainRow().Entry.GetText() else ""))
+        }
+        self.SetCanCommit(ok)
+    }
+
+    fn ChooseFolder(self) void {
+        const title = tr("Choose the Network Share") if self.Kind() == "network" else tr("Choose a Backup Folder")
+        const folder = PickFolder(self.App(), title, "") else { return }
+        self.SetTarget(folder)
+        self.SetTargetName(values.BaseName(folder))
+        self.SetTargetEncrypted(false)
+        self.SetTargetLocked(false)
+        self.RefreshDestinations(true)
+        self.UpdateCommit()
+    }
+
+    fn ConfirmErase(self, objectPath String, name String) void {
+        const dialog = sinty.NewApplicationConfirmDialog(
+            self.App().Native(),
+            fill("Erase “%s”?", name),
+            "drive-harddisk-usb",
+            tr("Permanently erases the disk for backups."),
+            tr("Erase"),
+            sinty.ConfirmActionStyle.Destructive
+        )
+        OverWindow(self.App(), dialog)
+        const encrypt = sit.NewCheckButtonWithLabel(tr("Protect the disk with a passphrase"))
+        const pass = sit.NewPasswordEntry()
+        pass.SetShowPeekIcon(true)
+        pass.SetPlaceholderText(tr("Passphrase"))
+        const again = sit.NewPasswordEntry()
+        again.SetPlaceholderText(tr("Repeat Passphrase"))
+        pass.SetVisible(false)
+        again.SetVisible(false)
+        const hint = sit.NewLabel(tr("Without the passphrase, the backups are unreadable."))
+        hint.AddCssClass("dim-label")
+        hint.AddCssClass("caption")
+        hint.SetWrap(true)
+        hint.SetVisible(false)
+        discard encrypt.OnToggled(fn() void capture(pass, encrypt, again, hint) {
+            pass.SetVisible(encrypt.GetActive())
+            again.SetVisible(encrypt.GetActive())
+            hint.SetVisible(encrypt.GetActive())
+        })
+        dialog.CustomArea().Append(encrypt)
+        dialog.CustomArea().Append(pass)
+        dialog.CustomArea().Append(again)
+        dialog.CustomArea().Append(hint)
+        discard pass.OnChanged(fn() void capture(dialog, encrypt, pass, again) {
+            dialog.SetPrimarySensitive(!encrypt.GetActive() || pass.GetText() != "" && pass.GetText() == again.GetText())
+        })
+        discard again.OnChanged(fn() void capture(dialog, encrypt, pass, again) {
+            dialog.SetPrimarySensitive(!encrypt.GetActive() || pass.GetText() != "" && pass.GetText() == again.GetText())
+        })
+        discard encrypt.OnToggled(fn() void capture(dialog, encrypt, pass, again) {
+            dialog.SetPrimarySensitive(!encrypt.GetActive() || pass.GetText() != "" && pass.GetText() == again.GetText())
+        })
+        const objectPath3 = strings.Copy(objectPath)
+        const name3 = strings.Copy(name)
+        const owner2 = self.Clone()
+        dialog.OnResponse(fn(answer sinty.ConfirmResponse) void capture($objectPath3, $name3, encrypt, pass, $owner2) {
+            match answer {
+                Primary: {}
+                _: { return }
+            }
+            const owner = owner2.Clone()
+            const objectPath2 = strings.Copy(objectPath3)
+            const name2 = strings.Copy(name3)
+            fibers.Start(fn() void capture($owner, $objectPath2, $name2, encrypt, pass) {
+                owner.Erase(objectPath2, name2, pass.GetText() if encrypt.GetActive() else "")
+            })
+        })
+        dialog.Present()
+    }
+
+    fn Erase(self, objectPath String, name String, passphrase String) void {
+        self.Problem().Root.SetVisible(false)
+        var failure Option<values.Fault> = .None
+        while true {
+            const uuid = self.App().Daemon().PrepareDisk(objectPath, tr("Backups"), passphrase) else fault {
+                failure = .Some(fault)
+                break
+            }
+            self.SetTarget(strings.Copy(uuid))
+            self.SetTargetName(tr("Backups"))
+            self.SetTargetEncrypted(passphrase != "")
+            self.SetTargetLocked(false)
+            self.RefreshDestinations(true)
+            break
+        }
+        match failure {
+            Some(e): {
+                self.Problem().SetTitle(i18n.Fill1(tr("The disk could not be erased: %s"), ErrorText(e)))
+                self.Problem().Root.SetVisible(true)
+            }
+            None: {}
+        }
+    }
+
+    fn CommitRemote(self) void {
+        var pass = ""
+        const sealed = self.RepoEncrypted() if self.RepoExists() else self.EncryptRow().GetActive()
+        if sealed {
+            pass = self.SecretRow().Entry.GetText()
+        }
+        var failure Option<values.Fault> = .None
+        while true {
+            const result = self.App().Daemon().SetRemoteDestination(self.RemotePlugin(), self.RemoteTarget(), self.TargetName(), self.Repository(), pass) else fault {
+                failure = .Some(fault)
+                break
+            }
+            self.EmitFinished()
+            if GetBool(result, "created", false) && GetBool(result, "encrypted", false) {
+                self.App().ShowToast(tr("Backups are encrypted. The passphrase cannot be recovered."))
+            }
+            break
+        }
+        match failure {
+            Some(e): {
+                self.Problem().SetTitle(ErrorText(e))
+                self.Problem().Root.SetVisible(true)
+                self.UpdateCommit()
+            }
+            None: {}
+        }
+    }
+
+    fn Commit(self) void {
+        if !self.CanCommit() || self.App().Daemon().IsNull() return
+        self.SetCanCommit(false)
+        self.Problem().Root.SetVisible(false)
+        if self.RemotePlugin() != "" {
+            self.CommitRemote()
+            return
+        }
+        var failure Option<values.Fault> = .None
+        while true {
+            if !self.PassphraseRow().IsNone() && values.Must(self.PassphraseRow()).Entry.GetText() != "" {
+                const kept = self.App().Daemon().RememberPassphrase(self.Target(), values.Must(self.PassphraseRow()).Entry.GetText()) else fault {
+                    failure = .Some(fault)
+                    break
+                }
+                discard kept
+            }
+            const name = self.TargetName() if self.TargetName() != "" else self.Target()
+            const result = self.App().Daemon().SetDestination(self.Kind(), self.Target(), name, self.TargetEncrypted()) else fault {
+                failure = .Some(fault)
+                break
+            }
+            self.EmitFinished()
+            if !GetBool(result, "incremental", false) {
+                self.App().ShowToast(tr("This location cannot link unchanged files, so every backup is a full copy"))
+            }
+            break
+        }
+        match failure {
+            Some(e): {
+                self.Problem().SetTitle(ErrorText(e))
+                self.Problem().Root.SetVisible(true)
+                self.UpdateCommit()
+            }
+            None: {}
+        }
+    }
+}
+
+fn sharedHealth(health Option<sinty.DriveHealth>) Option<sinty.DriveHealth> {
+    match health {
+        Some(state): .Some(state.Clone())
+        None: .None
+    }
+}
+
+fn sameId(left sit.WidgetId, right sit.WidgetId) bool { left.Slot == right.Slot && left.Generation == right.Generation }
+
+fn sameWidget(left sit.WidgetRef, right sit.WidgetRef) bool { sameId(left.Id(), right.Id()) }
+
+/// Shows the mark of the chosen place only.
+fn showChosen(marks cells.Map<String, sit.Image>, chosen String) void {
+    for name in marks.Keys().Items() { marks.At(name).SetVisible(name == chosen) }
+}
+
+/// Keeps a switch and a setting at the same value.
+fn followSetting(app BackupsApp, key String, row sinty.SwitchRow) void {
+    row.SetActive(app.Settings().GetBoolean(key))
+    const written = strings.Copy(key)
+    const owner = app.Clone()
+    row.OnActiveChanged(fn() void capture($owner, $written, row) {
+        if owner.Settings().GetBoolean(written) != row.GetActive() { discard owner.Settings().SetBoolean(written, row.GetActive()) }
+    })
+    const read2 = strings.Copy(key)
+    const owner2 = app.Clone()
+    discard app.Settings().OnChanged(key, fn(_key String) void capture($owner2, $read2, row) { row.SetActive(owner2.Settings().GetBoolean(read2)) })
+}
+
+fn NoSetupPage() SetupPage { SetupPage { native = .None cell = cells.NullCell<setupPageData>() } }
+
+fn setupPageFields() setupPageData {
+
+    setupPageData {
+        kind = "disk"
+        target = ""
+        targetName = ""
+        targetEncrypted = false
+        targetLocked = false
+        heading = .None
+        intro = .None
+        destGroup = .None
+        destRows = cells.NewList<sit.WidgetRef>(fn(value sit.WidgetRef) sit.WidgetRef { value }, sameWidget)
+        whatGroup = .None
+        whatRows = cells.NewList<sit.WidgetRef>(fn(value sit.WidgetRef) sit.WidgetRef { value }, sameWidget)
+        exclusionsRow = .None
+        frequencyRow = .None
+        keepRow = .None
+        retentionRow = .None
+        batteryRow = .None
+        thresholdRow = .None
+        dedupRow = .None
+        passphraseRow = .None
+        problem = .None
+        remotePlugin = ""
+        remoteTarget = ""
+        repository = ""
+        repoExists = false
+        repoEncrypted = false
+        inspected = false
+        remoteFree = 0
+        remoteTotal = 0
+        estimateBytes = 0
+        estimateDone = false
+        inspectSerial = 0
+        setsGroup = .None
+        setRows = cells.NewList<sit.WidgetRef>(fn(value sit.WidgetRef) sit.WidgetRef { value }, sameWidget)
+        cryptGroup = .None
+        encryptRow = .None
+        secretRow = .None
+        againRow = .None
+        cryptWarning = .None
+        spaceGroup = .None
+        spaceRow = .None
+        poll = 0
+        fingerprint = ""
+        checks = cells.TextMap<sit.Image>(fn(value sit.Image) sit.Image { value })
+        app = NoBackupsApp()
+        canCommit = false
+        finishedEvent = cells.NewSignal<bool>()
+        exclusionsRequestedEvent = cells.NewSignal<bool>()
+        noticeEvent = cells.NewSignal<String>()
+    }
+}
+
+fn freshSetupPage() SetupPage {
+    const base = sit.NewBox(sit.Orientation.Horizontal, 0)
+    SetupPage { native = .Some(base) cell = cells.NewCell(setupPageFields()) }
+}
+
+fn NewSetupPage(app BackupsApp) SetupPage {
+    const made = freshSetupPage()
+    made.SetApp(app.Clone())
+    made.base().SetOrientation(sit.Orientation.Vertical)
+    made.base().SetSpacing(0)
+    made.base().AddCssClass("backups-page")
+    const scroll = sit.NewScrolledWindow()
+    const policy = scroll.GetPolicy()
+    scroll.SetPolicy(sit.PolicyType.Never, policy.VscrollbarPolicy)
+    scroll.SetVexpand(true)
+    const content = sit.NewBox(sit.Orientation.Vertical, 24)
+    content.SetMarginTop(24)
+    content.SetMarginBottom(32)
+    content.SetMarginStart(24)
+    content.SetMarginEnd(24)
+    const head = sit.NewBox(sit.Orientation.Vertical, 6)
+    made.SetHeading(sit.NewLabel(""))
+    made.Heading().AddCssClass("title-1")
+    made.Heading().SetXalign(0)
+    made.Heading().SetWrap(true)
+    head.Append(made.Heading())
+    made.SetIntro(sit.NewLabel(""))
+    made.Intro().AddCssClass("dim-label")
+    made.Intro().SetXalign(0)
+    made.Intro().SetWrap(true)
+    head.Append(made.Intro())
+    content.Append(head)
+    made.SetProblem(sinty.NewBanner("", sinty.BannerStyle.Error))
+    made.Problem().Root.SetVisible(false)
+    content.Append(made.Problem().AsWidget())
+    made.SetDestGroup(sinty.NewPreferencesGroup(tr("Disks")))
+    content.Append(made.DestGroup().AsWidget())
+    made.SetSetsGroup(sinty.NewDescribedPreferencesGroup(tr("Backups in This Account"), tr("Continue the backups of this computer, or pick those of another computer to restore them here.")))
+    made.SetsGroup().Root.SetVisible(false)
+    content.Append(made.SetsGroup().AsWidget())
+    made.SetCryptGroup(sinty.NewPreferencesGroup(tr("Encryption")))
+    made.SetEncryptRow(sinty.NewSwitchRow(tr("Encrypt Backups"), tr("Encrypted on this computer before upload"), made.App().Settings().GetBoolean("encrypt-remote")))
+    made.EncryptRow().Action.SetIconName("channel-secure-symbolic")
+    const owner = made.Clone()
+    made.EncryptRow().OnActiveChanged(fn() void capture($owner) {
+        owner.SyncEncryption()
+    })
+    made.CryptGroup().AddRow(made.EncryptRow().AsWidget())
+    made.SetSecretRow(sinty.NewPasswordRow(tr("Passphrase"), ""))
+    const owner2 = made.Clone()
+    made.SecretRow().OnChanged(fn() void capture($owner2) {
+        owner2.UpdateCommit()
+    })
+    made.CryptGroup().AddRow(made.SecretRow().AsWidget())
+    made.SetAgainRow(sinty.NewPasswordRow(tr("Repeat Passphrase"), ""))
+    const owner3 = made.Clone()
+    made.AgainRow().OnChanged(fn() void capture($owner3) {
+        owner3.UpdateCommit()
+    })
+    made.CryptGroup().AddRow(made.AgainRow().AsWidget())
+    made.SetCryptWarning(sinty.NewBanner(tr("A forgotten passphrase cannot be recovered. It is required to restore on a new computer."), sinty.BannerStyle.Warning))
+    made.CryptGroup().Root.SetVisible(false)
+    content.Append(made.CryptGroup().AsWidget())
+    content.Append(made.CryptWarning().AsWidget())
+    made.CryptWarning().Root.SetVisible(false)
+    made.SetSpaceGroup(sinty.NewPreferencesGroup(tr("Space")))
+    const row = sinty.NewActionRow(tr("First Backup"), "")
+    row.SetIconName("drive-harddisk-symbolic")
+    made.SetSpaceRow(row)
+    made.SpaceGroup().AddRow(made.SpaceRow().AsWidget())
+    made.SpaceGroup().Root.SetVisible(false)
+    content.Append(made.SpaceGroup().AsWidget())
+    made.SetWhatGroup(sinty.NewPreferencesGroup(tr("What to Back Up")))
+    made.SetExclusionsRow(sinty.NewActionRow(tr("Excluded Items"), ""))
+    made.ExclusionsRow().AddSuffix(sit.NewImageFromIconName("go-next-symbolic"))
+    made.ExclusionsRow().Row.SetActivatable(true)
+    const owner4 = made.Clone()
+    discard made.ExclusionsRow().OnActivated(fn() void capture($owner4) {
+        owner4.EmitExclusionsRequested()
+    })
+    content.Append(made.WhatGroup().AsWidget())
+    const schedule = sinty.NewDescribedPreferencesGroup(tr("Schedule"), tr("You can change these later in Settings."))
+    const labels = cells.TextsOf([tr("Every Hour"), tr("Every Day"), tr("Every Week"), tr("Only When I Ask")])
+    made.SetFrequencyRow(sinty.NewSelectionRow(tr("Back Up"), values.PlainTexts(labels), labels.At(0)))
+    const labels2 = labels.Clone()
+    const app2 = app.Clone()
+    const owner5 = made.Clone()
+    made.FrequencyRow().OnSelected(fn(label String) void capture($labels2, $app2, $owner5) {
+        for i in range(0, labels2.Size(), 1) {
+            if strings.Equal(labels2.At(i), label) {
+                discard owner5.App().Settings().SetString("frequency", SetupPageFrequencies().At(i))
+            }
+        }
+    })
+    schedule.AddRow(made.FrequencyRow().AsWidget())
+    const kept = cells.TextsOf([tr("Hourly, Daily and Weekly"), tr("A Fixed Number")])
+    made.SetRetentionRow(sinty.NewSelectionRow(tr("Keep"), values.PlainTexts(kept), kept.At(0)))
+    made.RetentionRow().Expander.Action.SetSubtitle(tr("Every hour for a day, every day for a month, every week before that"))
+    const kept2 = kept.Clone()
+    const app3 = app.Clone()
+    const owner6 = made.Clone()
+    made.RetentionRow().OnSelected(fn(label String) void capture($kept2, $app3, $owner6) {
+        for i in range(0, kept2.Size(), 1) {
+            if strings.Equal(kept2.At(i), label) {
+                discard owner6.App().Settings().SetString("retention", SetupPageRetentions().At(i))
+            }
+        }
+        owner6.SyncRetention()
+    })
+    schedule.AddRow(made.RetentionRow().AsWidget())
+    made.SetKeepRow(sinty.NewSpinRow(tr("Backups to Keep"), tr("The oldest are deleted first, also when the disk gets full"), 1.0, 1000.0, 1.0, 48.0))
+    const app4 = app.Clone()
+    const owner7 = made.Clone()
+    discard made.KeepRow().Spin.OnValueChanged(fn() void capture($app4, $owner7) {
+        discard owner7.App().Settings().SetInt("keep-last", values.IntOfF64(owner7.KeepRow().Spin.GetValue()))
+    })
+    schedule.AddRow(made.KeepRow().AsWidget())
+    made.SetDedupRow(sinty.NewSwitchRow(tr("Store Identical Files Once"), tr("Copies of the same file, and files you move or rename, take no extra space"), false))
+    followSetting(app, "deduplicate", made.DedupRow())
+    schedule.AddRow(made.DedupRow().AsWidget())
+    content.Append(schedule.AsWidget())
+    const battery = sinty.NewPreferencesGroup(tr("Battery"))
+    made.SetBatteryRow(sinty.NewSwitchRow(tr("Pause on Low Battery"), tr("Automatic backups wait until the computer is plugged in or charged again"), false))
+    followSetting(app, "pause-on-battery", made.BatteryRow())
+    battery.AddRow(made.BatteryRow().AsWidget())
+    made.SetThresholdRow(sinty.NewSpinRow(tr("Low Battery Level"), tr("Percent of charge under which automatic backups pause"), 5.0, 90.0, 5.0, 20.0))
+    const app5 = app.Clone()
+    const owner8 = made.Clone()
+    discard made.ThresholdRow().Spin.OnValueChanged(fn() void capture($app5, $owner8) {
+        discard owner8.App().Settings().SetInt("battery-threshold", values.IntOfF64(owner8.ThresholdRow().Spin.GetValue()))
+    })
+    const low = made.Clone()
+    made.ThresholdRow().Row.SetSensitive(made.BatteryRow().GetActive())
+    made.BatteryRow().OnActiveChanged(fn() void capture($low) { low.ThresholdRow().Row.SetSensitive(low.BatteryRow().GetActive()) })
+    battery.AddRow(made.ThresholdRow().AsWidget())
+    content.Append(battery.AsWidget())
+    scroll.SetChild(sinty.NewClamp(content, 640))
+    made.base().Append(scroll)
+    const owner9 = made.Clone()
+    discard made.base().OnMap(fn() void capture($owner9) {
+        owner9.StartPolling()
+    })
+    const owner10 = made.Clone()
+    discard made.base().OnUnmap(fn() void capture($owner10) {
+        owner10.StopPolling()
+    })
+    made
+}
+
+@threadlocal
+var setupPageFrequenciesKept cells.List<String> = cells.TextsOf(["hourly", "daily", "weekly", "manual"])
+
+fn SetupPageFrequencies() cells.List<String> { setupPageFrequenciesKept.With(fn(value cells.List<String>) cells.List<String> { value.Clone() }) }
+
+@threadlocal
+var setupPageRetentionsKept cells.List<String> = cells.TextsOf(["smart", "keep-last"])
+
+fn SetupPageRetentions() cells.List<String> { setupPageRetentionsKept.With(fn(value cells.List<String>) cells.List<String> { value.Clone() }) }

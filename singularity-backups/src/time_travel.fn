@@ -1,0 +1,1218 @@
+package main
+
+import gvariant
+import sinty
+import sinty.appcore
+import sinty.cells
+import sinty.drawing
+import sinty.collections as col
+import sinty.fibers
+import sinty.i18n
+import sinty.numeric
+import sinty.platform
+import sinty.values
+import sit
+import std.format
+import std.text as strings
+
+struct timeTravelViewData {
+    position f64
+    intro f64
+    fade f64
+    fadeFrom Option<sit.Paintable>
+    selected i32
+    items cells.List<SnapshotItem>
+    imageFolder String
+    versionIds cells.Set<String>
+    versionsPath String
+    card SnapshotBrowser
+    timeline Timeline
+    bar Option<sit.Box>
+    dateLabel Option<sit.Label>
+    restoreButton Option<sit.Button>
+    moreButton Option<sit.MenuButton>
+    arrows Option<sit.Box>
+    olderButton Option<sit.Button>
+    newerButton Option<sit.Button>
+    quickLook QuickLook
+    starAngle cells.List<f64>
+    starRadius cells.List<f64>
+    starSize cells.List<f64>
+    starLight cells.List<f64>
+    accent sit.Rgba
+    closing bool
+    resumeSnapshot Option<String>
+    pointerOverCard bool
+    ttGroup Option<sit.ActionGroup>
+    cardRect sit.WidgetBounds
+    app BackupsApp
+    window BackupsWindow
+    started bool
+    exitRequestedEvent cells.Signal<bool>
+    toastEvent cells.Signal<sinty.LiveToast>
+    noticeEvent cells.Signal<String>
+}
+
+struct TimeTravelView implements cells.Handle<TimeTravelView> {
+    base sit.WidgetRef
+    cell cells.Cell<timeTravelViewData>
+
+    fn Clone(self) TimeTravelView { TimeTravelView { base = self.base cell = self.cell.Clone() } }
+
+    fn Same(self, other TimeTravelView) bool { self.cell.Same(other.cell) }
+
+    fn IsNull(self) bool { self.cell.IsNull() }
+
+    fn Id(self) u64 { self.cell.Id() }
+
+    fn PositionKept(self) f64 { cells.Read(self.cell, fn(data timeTravelViewData) f64 { data.position }) }
+
+    fn SetPositionKept(self, value f64) void { self.cell.Edit(fn(&data timeTravelViewData) void capture(value) { data.position = value }) }
+
+    fn IntroKept(self) f64 { cells.Read(self.cell, fn(data timeTravelViewData) f64 { data.intro }) }
+
+    fn SetIntroKept(self, value f64) void { self.cell.Edit(fn(&data timeTravelViewData) void capture(value) { data.intro = value }) }
+
+    fn FadeKept(self) f64 { cells.Read(self.cell, fn(data timeTravelViewData) f64 { data.fade }) }
+
+    fn SetFadeKept(self, value f64) void { self.cell.Edit(fn(&data timeTravelViewData) void capture(value) { data.fade = value }) }
+
+    fn FadeFrom(self) Option<sit.Paintable> { cells.Read(self.cell, fn(data timeTravelViewData) Option<sit.Paintable> { data.fadeFrom }) }
+
+    fn SetFadeFrom(self, value Option<sit.Paintable>) void { self.cell.Edit(fn(&data timeTravelViewData) void capture(value) { data.fadeFrom = value }) }
+
+    fn Selected(self) i32 { cells.Read(self.cell, fn(data timeTravelViewData) i32 { data.selected }) }
+
+    fn SetSelected(self, value i32) void { self.cell.Edit(fn(&data timeTravelViewData) void capture(value) { data.selected = value }) }
+
+    fn Items(self) cells.List<SnapshotItem> { cells.Read(self.cell, fn(data timeTravelViewData) cells.List<SnapshotItem> { data.items.Clone() }) }
+
+    fn SetItems(self, value cells.List<SnapshotItem>) void { self.cell.Edit(fn(&data timeTravelViewData) void capture(value) { data.items = value.Clone() }) }
+
+    fn ImageFolder(self) String { cells.Read(self.cell, fn(data timeTravelViewData) String { strings.Copy(data.imageFolder) }) }
+
+    fn SetImageFolder(self, value String) void { self.cell.Edit(fn(&data timeTravelViewData) void capture(value) { data.imageFolder = strings.Copy(value) }) }
+
+    fn VersionIds(self) cells.Set<String> { cells.Read(self.cell, fn(data timeTravelViewData) cells.Set<String> { data.versionIds.Clone() }) }
+
+    fn SetVersionIds(self, value cells.Set<String>) void { self.cell.Edit(fn(&data timeTravelViewData) void capture(value) { data.versionIds = value.Clone() }) }
+
+    fn VersionsPath(self) String { cells.Read(self.cell, fn(data timeTravelViewData) String { strings.Copy(data.versionsPath) }) }
+
+    fn SetVersionsPath(self, value String) void { self.cell.Edit(fn(&data timeTravelViewData) void capture(value) { data.versionsPath = strings.Copy(value) }) }
+
+    fn Card(self) SnapshotBrowser { cells.Read(self.cell, fn(data timeTravelViewData) SnapshotBrowser { data.card.Clone() }) }
+
+    fn SetCard(self, value SnapshotBrowser) void { self.cell.Edit(fn(&data timeTravelViewData) void capture(value) { data.card = value.Clone() }) }
+
+    fn Timeline(self) Timeline { cells.Read(self.cell, fn(data timeTravelViewData) Timeline { data.timeline.Clone() }) }
+
+    fn SetTimeline(self, value Timeline) void { self.cell.Edit(fn(&data timeTravelViewData) void capture(value) { data.timeline = value.Clone() }) }
+
+    fn Bar(self) sit.Box { cells.Read(self.cell, fn(data timeTravelViewData) sit.Box { values.Must(data.bar) }) }
+
+    fn SetBar(self, value sit.Box) void { self.cell.Edit(fn(&data timeTravelViewData) void capture(value) { data.bar = .Some(value) }) }
+
+    fn DateLabel(self) sit.Label { cells.Read(self.cell, fn(data timeTravelViewData) sit.Label { values.Must(data.dateLabel) }) }
+
+    fn SetDateLabel(self, value sit.Label) void { self.cell.Edit(fn(&data timeTravelViewData) void capture(value) { data.dateLabel = .Some(value) }) }
+
+    fn RestoreButton(self) sit.Button { cells.Read(self.cell, fn(data timeTravelViewData) sit.Button { values.Must(data.restoreButton) }) }
+
+    fn SetRestoreButton(self, value sit.Button) void { self.cell.Edit(fn(&data timeTravelViewData) void capture(value) { data.restoreButton = .Some(value) }) }
+
+    fn MoreButton(self) sit.MenuButton { cells.Read(self.cell, fn(data timeTravelViewData) sit.MenuButton { values.Must(data.moreButton) }) }
+
+    fn SetMoreButton(self, value sit.MenuButton) void { self.cell.Edit(fn(&data timeTravelViewData) void capture(value) { data.moreButton = .Some(value) }) }
+
+    fn Arrows(self) sit.Box { cells.Read(self.cell, fn(data timeTravelViewData) sit.Box { values.Must(data.arrows) }) }
+
+    fn SetArrows(self, value sit.Box) void { self.cell.Edit(fn(&data timeTravelViewData) void capture(value) { data.arrows = .Some(value) }) }
+
+    fn OlderButton(self) sit.Button { cells.Read(self.cell, fn(data timeTravelViewData) sit.Button { values.Must(data.olderButton) }) }
+
+    fn SetOlderButton(self, value sit.Button) void { self.cell.Edit(fn(&data timeTravelViewData) void capture(value) { data.olderButton = .Some(value) }) }
+
+    fn NewerButton(self) sit.Button { cells.Read(self.cell, fn(data timeTravelViewData) sit.Button { values.Must(data.newerButton) }) }
+
+    fn SetNewerButton(self, value sit.Button) void { self.cell.Edit(fn(&data timeTravelViewData) void capture(value) { data.newerButton = .Some(value) }) }
+
+    fn QuickLook(self) QuickLook { cells.Read(self.cell, fn(data timeTravelViewData) QuickLook { data.quickLook.Clone() }) }
+
+    fn SetQuickLook(self, value QuickLook) void { self.cell.Edit(fn(&data timeTravelViewData) void capture(value) { data.quickLook = value.Clone() }) }
+
+    fn StarAngle(self) cells.List<f64> { cells.Read(self.cell, fn(data timeTravelViewData) cells.List<f64> { data.starAngle.Clone() }) }
+
+    fn SetStarAngle(self, value cells.List<f64>) void { self.cell.Edit(fn(&data timeTravelViewData) void capture(value) { data.starAngle = value.Clone() }) }
+
+    fn StarRadius(self) cells.List<f64> { cells.Read(self.cell, fn(data timeTravelViewData) cells.List<f64> { data.starRadius.Clone() }) }
+
+    fn SetStarRadius(self, value cells.List<f64>) void { self.cell.Edit(fn(&data timeTravelViewData) void capture(value) { data.starRadius = value.Clone() }) }
+
+    fn StarSize(self) cells.List<f64> { cells.Read(self.cell, fn(data timeTravelViewData) cells.List<f64> { data.starSize.Clone() }) }
+
+    fn SetStarSize(self, value cells.List<f64>) void { self.cell.Edit(fn(&data timeTravelViewData) void capture(value) { data.starSize = value.Clone() }) }
+
+    fn StarLight(self) cells.List<f64> { cells.Read(self.cell, fn(data timeTravelViewData) cells.List<f64> { data.starLight.Clone() }) }
+
+    fn SetStarLight(self, value cells.List<f64>) void { self.cell.Edit(fn(&data timeTravelViewData) void capture(value) { data.starLight = value.Clone() }) }
+
+    fn Accent(self) sit.Rgba { cells.Read(self.cell, fn(data timeTravelViewData) sit.Rgba { data.accent }) }
+
+    fn SetAccent(self, value sit.Rgba) void { self.cell.Edit(fn(&data timeTravelViewData) void capture(value) { data.accent = value }) }
+
+    fn Closing(self) bool { cells.Read(self.cell, fn(data timeTravelViewData) bool { data.closing }) }
+
+    fn SetClosing(self, value bool) void { self.cell.Edit(fn(&data timeTravelViewData) void capture(value) { data.closing = value }) }
+
+    fn ResumeSnapshot(self) Option<String> { cells.Read(self.cell, fn(data timeTravelViewData) Option<String> { cells.CopyOption(data.resumeSnapshot) }) }
+
+    fn SetResumeSnapshot(self, value Option<String>) void { self.cell.Edit(fn(&data timeTravelViewData) void capture(value) { data.resumeSnapshot = cells.CopyOption(value) }) }
+
+    fn PointerOverCard(self) bool { cells.Read(self.cell, fn(data timeTravelViewData) bool { data.pointerOverCard }) }
+
+    fn SetPointerOverCard(self, value bool) void { self.cell.Edit(fn(&data timeTravelViewData) void capture(value) { data.pointerOverCard = value }) }
+
+    fn TtGroup(self) Option<sit.ActionGroup> { cells.Read(self.cell, fn(data timeTravelViewData) Option<sit.ActionGroup> { data.ttGroup }) }
+
+    fn SetTtGroup(self, value Option<sit.ActionGroup>) void { self.cell.Edit(fn(&data timeTravelViewData) void capture(value) { data.ttGroup = value }) }
+
+    fn CardRect(self) sit.WidgetBounds { cells.Read(self.cell, fn(data timeTravelViewData) sit.WidgetBounds { data.cardRect }) }
+
+    fn SetCardRect(self, value sit.WidgetBounds) void { self.cell.Edit(fn(&data timeTravelViewData) void capture(value) { data.cardRect = value }) }
+
+    fn App(self) BackupsApp { cells.Read(self.cell, fn(data timeTravelViewData) BackupsApp { data.app.Clone() }) }
+
+    fn SetApp(self, value BackupsApp) void { self.cell.Edit(fn(&data timeTravelViewData) void capture(value) { data.app = value.Clone() }) }
+
+    fn Window(self) BackupsWindow { cells.Read(self.cell, fn(data timeTravelViewData) BackupsWindow { data.window.Clone() }) }
+
+    fn SetWindow(self, value BackupsWindow) void { self.cell.Edit(fn(&data timeTravelViewData) void capture(value) { data.window = value.Clone() }) }
+
+    fn Started(self) bool { cells.Read(self.cell, fn(data timeTravelViewData) bool { data.started }) }
+
+    fn SetStarted(self, value bool) void {
+        if self.Started() == value return
+        self.cell.Edit(fn(&data timeTravelViewData) void capture(value) { data.started = value })
+        self.EmitNotice("started")
+    }
+
+    fn OnExitRequested(self, $handler fn() void) u64 { cells.Read(self.cell, fn(data timeTravelViewData) cells.Signal<bool> { data.exitRequestedEvent.Clone() }).Connect(fn(_value bool) void capture($handler) { handler() }) }
+
+    fn EmitExitRequested(self) void { cells.Read(self.cell, fn(data timeTravelViewData) cells.Signal<bool> { data.exitRequestedEvent.Clone() }).Emit(true) }
+
+    fn ForgetExitRequested(self, id u64) void { cells.Read(self.cell, fn(data timeTravelViewData) cells.Signal<bool> { data.exitRequestedEvent.Clone() }).Disconnect(id) }
+
+    fn OnToast(self, $handler fn(sinty.LiveToast) void) u64 { cells.Read(self.cell, fn(data timeTravelViewData) cells.Signal<sinty.LiveToast> { data.toastEvent.Clone() }).Connect($handler) }
+
+    fn EmitToast(self, toast sinty.LiveToast) void { cells.Read(self.cell, fn(data timeTravelViewData) cells.Signal<sinty.LiveToast> { data.toastEvent.Clone() }).Emit(toast) }
+
+    fn ForgetToast(self, id u64) void { cells.Read(self.cell, fn(data timeTravelViewData) cells.Signal<sinty.LiveToast> { data.toastEvent.Clone() }).Disconnect(id) }
+
+    fn OnNotice(self, $handler fn(String) void) u64 { cells.Read(self.cell, fn(data timeTravelViewData) cells.Signal<String> { data.noticeEvent.Clone() }).Connect($handler) }
+
+    fn EmitNotice(self, property String) void { cells.Read(self.cell, fn(data timeTravelViewData) cells.Signal<String> { data.noticeEvent.Clone() }).Emit(property) }
+
+    fn ForgetNotice(self, id u64) void { cells.Read(self.cell, fn(data timeTravelViewData) cells.Signal<String> { data.noticeEvent.Clone() }).Disconnect(id) }
+
+    /// Calls the handler each time this property is set.
+    fn OnNotify(self, name String, $handler fn() void) u64 {
+        const wanted = strings.Copy(name)
+        self.OnNotice(fn(property String) void capture($handler, $wanted) { if property == wanted { handler() } })
+    }
+
+    fn DisconnectHandler(self, id u64) void {
+        cells.Read(self.cell, fn(data timeTravelViewData) cells.Signal<bool> { data.exitRequestedEvent.Clone() }).Disconnect(id)
+        cells.Read(self.cell, fn(data timeTravelViewData) cells.Signal<sinty.LiveToast> { data.toastEvent.Clone() }).Disconnect(id)
+        cells.Read(self.cell, fn(data timeTravelViewData) cells.Signal<String> { data.noticeEvent.Clone() }).Disconnect(id)
+    }
+
+    fn Position(self) f64 {
+        return self.PositionKept()
+    }
+
+    fn SetPosition(self, valueValue f64) void {
+        self.SetPositionKept(valueValue)
+        self.Timeline().SetPosition(valueValue)
+        self.base.QueueDraw()
+    }
+
+    fn Intro(self) f64 {
+        return self.IntroKept()
+    }
+
+    fn SetIntro(self, valueValue f64) void {
+        self.SetIntroKept(valueValue)
+        self.base.QueueDraw()
+    }
+
+    fn Fade(self) f64 {
+        return self.FadeKept()
+    }
+
+    fn SetFade(self, valueValue f64) void {
+        self.SetFadeKept(valueValue)
+        self.base.QueueDraw()
+    }
+
+    fn Shutdown(self) void {
+        self.SetClosing(true)
+        sinty.CancelMotion(self.moving(), "position")
+        sinty.CancelMotion(self.moving(), "intro")
+        self.Card().base().Unparent()
+        self.Timeline().base.Unparent()
+        self.Arrows().Unparent()
+        self.Bar().Unparent()
+        self.QuickLook().base.Unparent()
+    }
+
+    fn Start(self, folder String, selectValue Option<String>, versions bool) void {
+        self.Items().Clear()
+        self.Items().Add(NewSnapshotItemNow())
+        var failure Option<values.Fault> = .None
+        while true {
+            const list = self.App().Daemon().ListSnapshots() else fault {
+                failure = .Some(fault)
+                break
+            }
+            for i in range(list.Size() - 1, 0 - 1, -1) {
+                self.Items().Add(NewSnapshotItemFromTable(list.At(i)))
+            }
+            break
+        }
+        match failure {
+            Some(e): {
+                self.EmitToast(sinty.NewLiveToast(ErrorText(e)))
+            }
+            None: {}
+        }
+        self.Card().SetLatestSnapshot(self.Items().At(1).IdValue() if self.Items().Size() > 1 else "")
+        self.Timeline().ApplyItems(self.Items())
+        self.SetImageFolder(strings.Copy(folder))
+        var first = 0
+        for i in range(1, self.Items().Size(), 1) {
+            if !self.ResumeSnapshot().IsNone() && cells.IsText(self.ResumeSnapshot(), self.Items().At(i).IdValue()) {
+                first = i
+            }
+        }
+        self.SetResumeSnapshot(.None)
+        self.SetSelected(first)
+        self.SetPositionKept(f64.From(first))
+        self.Timeline().SetSelected(first)
+        self.Timeline().SetPosition(f64.From(first))
+        self.Card().ShowSnapshot(self.Items().At(first), folder, selectValue)
+        if versions && !selectValue.IsNone() {
+            self.LoadVersions(cells.OrEmpty(cells.CopyOption(selectValue) if folder == "" else .Some(folder + "/" + cells.OrEmpty(selectValue))))
+        }
+        self.SyncActions()
+        self.SetStarted(true)
+        discard self.base.GrabFocus()
+        self.Card().FocusList()
+        self.SetIntro(0.0)
+        const anim = sinty.Tween(self.moving(), "intro", 1.0, sinty.DurationMs(sinty.Duration.Scene), sinty.Curve.Emphasized)
+        anim.SetReducedMode(sinty.ReducedMode.Shorten)
+    }
+
+    fn SaveMigration(self) appcore.Variant {
+        const d = appcore.NewVariantDict(appcore.NoVariant())
+        const names = self.Card().SelectedItems()
+        const folder = self.Card().Folder()
+        const versions = self.VersionsPath() if self.VersionIds().Size() > 0 else ""
+        d.InsertValue("path", appcore.VariantString(strings.Copy(versions) if versions != "" else ((names.At(0).Name() if folder == "" else folder + "/" + names.At(0).Name()) if names.Size() > 0 else strings.Copy(folder))))
+        d.InsertValue("versions", appcore.VariantBoolean(versions != ""))
+        d.InsertValue("snapshot", appcore.VariantString(self.Items().At(self.Selected()).IdValue() if self.Items().Size() > self.Selected() && !self.Items().At(self.Selected()).Live() else ""))
+        d.InsertValue("changes-only", appcore.VariantBoolean(self.Card().ChangesOnly()))
+        d.InsertValue("show-hidden", appcore.VariantBoolean(self.Card().ShowHidden()))
+        return d.End()
+    }
+
+    fn Resume(self, stateValue appcore.Variant) void {
+        const d = appcore.NewVariantDict(stateValue)
+        self.SetResumeSnapshot(.Some(d.LookupValue("snapshot", "s").GetString()))
+        self.Card().SetChangesOnly(d.LookupValue("changes-only", "b").GetBoolean())
+        self.Card().SetShowHidden(d.LookupValue("show-hidden", "b").GetBoolean())
+    }
+
+    fn OpenAt(self, path String, versions bool) void {
+        var folder = strings.Copy(path)
+        var selectValue Option<String> = .None
+        const f = platform.FileForPath(values.JoinPath([values.HomeDirectory(), strings.Copy(path)]))
+        if path != "" && (versions || platform.QueryFileKind(f, false) != platform.FileKind.Directory) {
+            folder = values.DirectoryName(path) if strings.Contains(path, "/") else ""
+            selectValue = .Some(values.BaseName(path))
+        }
+        self.ClearImages()
+        self.SetImageFolder(strings.Copy(folder))
+        self.Card().ShowSnapshot(self.Items().At(self.Selected()), folder, selectValue)
+        self.VersionIds().Clear()
+        for it in self.Items().Items() {
+            it.SetHasVersion(false)
+        }
+        if versions && !selectValue.IsNone() {
+            self.LoadVersions(path)
+        }
+        self.Timeline().base.QueueDraw()
+    }
+
+    fn LoadVersions(self, path String) void {
+        self.SetVersionsPath(strings.Copy(path))
+        const kept = self.App().Daemon().Versions(path) else { return }
+        for version in kept.Items() { discard self.VersionIds().Add(GetStr(version, "snapshot", "")) }
+        for it in self.Items().Items() {
+            it.SetHasVersion(!it.Live() && self.VersionIds().Has(it.IdValue()))
+        }
+        self.Timeline().base.QueueDraw()
+        if self.VersionIds().Size() == 0 {
+            self.EmitToast(sinty.NewLiveToast(tr("This file is not in any backup yet")))
+        }
+    }
+
+    fn ClearImages(self) void {
+        for it in self.Items().Items() {
+            it.SetImage(.None)
+        }
+    }
+
+    fn Step(self, direction i32) void {
+        var target = self.Selected() + direction
+        if self.VersionIds().Size() > 0 {
+            while target > 0 && target < self.Items().Size() && !self.Items().At(target).HasVersion() {
+                target += direction
+            }
+            if target == 0 || target >= self.Items().Size() {
+                target = self.Selected() + direction
+            }
+        }
+        if target < 0 || target >= self.Items().Size() return
+        self.Navigate(target)
+    }
+
+    fn Navigate(self, target i32) void {
+        if target == self.Selected() || target < 0 || target >= self.Items().Size() || self.Closing() return
+        if self.Card().base().GetWidth() > 0 {
+            const paintable = sit.NewWidgetPaintable(self.Card().base())
+            self.Items().At(self.Selected()).SetImage(.Some(paintable.GetCurrentImage()))
+        }
+        const leaving = self.Items().At(self.Selected()).Image()
+        self.SetSelected(target)
+        self.Timeline().SetSelected(target)
+        const names = self.Card().SelectedItems()
+        const keep Option<String> = .Some(names.At(0).Name()) if names.Size() > 0 else .None
+        const owner = self.Clone()
+        const keep2 = cells.CopyOption(keep)
+        fibers.Start(fn() void capture($owner, target, $keep2) {
+            owner.Card().ShowSnapshot(owner.Items().At(target), owner.Card().Folder(), keep2)
+        })
+        self.SyncActions()
+        if sinty.MotionReduced() {
+            sinty.CancelMotion(self.moving(), "position")
+            self.SetPosition(f64.From(target))
+            self.SetFadeFrom(leaving)
+            self.SetFade(0.0)
+            const anim = sinty.NewTimedAnimation(0.0, 1.0, sinty.DurationMs(sinty.Duration.Medium), sinty.Easing.Linear)
+            anim.SetCurve(sinty.Curve.Standard)
+            anim.SetReducedMode(sinty.ReducedMode.Full)
+            const shown = self.Clone()
+            anim.OnValue(fn(value f64) void capture($shown) { shown.SetFade(value) })
+            const ended = self.Clone()
+            anim.OnDone(fn() void capture($ended) {
+                ended.SetFade(1.0)
+                ended.SetFadeFrom(.None)
+            })
+            anim.Drive(self.base)
+            anim.Play()
+        } else {
+            self.SetFadeFrom(.None)
+            self.SetFade(1.0)
+            discard sinty.SpringTo(self.moving(), "position", f64.From(target), sinty.Spring.Gentle, .None)
+        }
+    }
+
+    fn SyncActions(self) void {
+        if self.Items().Size() == 0 return
+        const item = self.Items().At(self.Selected())
+        self.DateLabel().SetLabel(item.Title())
+        self.OlderButton().SetSensitive(self.Selected() + 1 < self.Items().Size())
+        self.NewerButton().SetSensitive(self.Selected() > 0)
+        const sel = self.Card().SelectedItems()
+        var removedSelected = false
+        for e in sel.Items() {
+            if e.Change() == "removed" {
+                removedSelected = true
+            }
+        }
+        const busy = self.App().Daemon().State() == "backing-up" || self.App().Daemon().State() == "restoring"
+        self.RestoreButton().SetSensitive(!busy && (removedSelected if item.Live() else sel.Size() > 0 || self.Card().Folder() != ""))
+        const group = self.TtGroup()
+        if !group.IsNone() {
+            values.Must(values.Must(group).LookupAction("restore-to")).SetEnabled(!busy && !item.Live() && (sel.Size() > 0 || self.Card().Folder() != ""))
+            values.Must(values.Must(group).LookupAction("restore-all")).SetEnabled(!busy && !item.Live())
+            values.Must(values.Must(group).LookupAction("preview")).SetEnabled(sel.Size() > 0)
+        }
+    }
+
+    fn Leave(self) void {
+        if self.Closing() return
+        self.SetClosing(true)
+        if sinty.MotionReduced() {
+            self.EmitExitRequested()
+            return
+        }
+        const anim = sinty.Tween(self.moving(), "intro", 0.0, sinty.DurationExitMs(sinty.Duration.Large), sinty.Curve.Exit)
+        const left = self.Clone()
+        anim.OnDone(fn() void capture($left) { left.EmitExitRequested() })
+    }
+
+    fn allocate(self, width i32, height i32) void {
+        const line = self.Timeline().base.Measure(sit.Orientation.Horizontal, -1).Natural
+        const top = 56
+        self.Timeline().base.SizeAllocate(width - line - TimeTravelViewTimelineGap(), top, line, numeric.MaxInt(0, height - top - 24), -1)
+        const areaW = width - line - TimeTravelViewTimelineGap()
+        const barNat = self.Bar().Measure(sit.Orientation.Horizontal, -1).Natural
+        const barH = self.Bar().Measure(sit.Orientation.Vertical, barNat).Natural
+        const barW = numeric.MinInt(barNat, areaW - 24)
+        const barY = height - barH - 24
+        self.Bar().SizeAllocate((areaW - barW) / 2, barY, barW, barH, -1)
+        const availH = barY - top - 28
+        const cardW = numeric.MaxInt(values.IntOfF64(numeric.Min(860.0, f64.From(areaW) * 0.74)), 320)
+        const cardH = numeric.MaxInt(values.IntOfF64(numeric.Min(560.0, f64.From(availH) * 0.74)), 240)
+        const cardX = (areaW - cardW) / 2
+        const cardY = barY - 28 - cardH
+        self.Card().base().SizeAllocate(cardX, cardY, cardW, cardH, -1)
+        self.SetCardRect(sit.WidgetBounds { X = f64.From(cardX) Y = f64.From(cardY) Width = f64.From(cardW) Height = f64.From(cardH) })
+        const arrowsW = self.Arrows().Measure(sit.Orientation.Horizontal, -1).Natural
+        const arrowsH = self.Arrows().Measure(sit.Orientation.Vertical, arrowsW).Natural
+        const arrowsX = numeric.MinInt(cardX + cardW + 20, areaW - arrowsW - 4)
+        self.Arrows().SizeAllocate(arrowsX, cardY + (cardH - arrowsH) / 2, arrowsW, arrowsH, -1)
+        self.QuickLook().base.SizeAllocate(0, 0, width, height, -1)
+    }
+
+    fn DepthTransform(self, d f64, &scale f64, &cx f64, &cy f64) void {
+        const w = self.CardRect().Width
+        const h = self.CardRect().Height
+        const fx = self.CardRect().X + w / 2.0
+        const fy = self.CardRect().Y + h / 2.0
+        const vy = self.CardRect().Y - h * 0.42
+        scale = TimeTravelViewFocal() / (TimeTravelViewFocal() + d)
+        cx = fx
+        cy = vy + (fy - vy) * scale
+    }
+
+    fn FrameAlpha(self, d f64) f64 {
+        if d < 0.0 return numeric.Clamp(1.0 + d, 0.0, 1.0)
+        return numeric.Clamp(1.0 - d / (TimeTravelViewMaxDepth() + 0.5), 0.0, 1.0)
+    }
+
+    fn DrawBackground(self, snap sit.Snapshot, width i32, height i32) void {
+        const full = sit.WidgetBounds { X = 0.0 Y = 0.0 Width = f64.From(width) Height = f64.From(height) }
+        var stops = col.NewVec<sit.GradientStop>()
+        stops.Push(sit.GradientStop { Offset = 0.0 Color = sit.Rgba { Red = 0.05 Green = 0.07 Blue = 0.16 Alpha = 1.0 } })
+        stops.Push(sit.GradientStop { Offset = 0.55 Color = sit.Rgba { Red = 0.02 Green = 0.03 Blue = 0.08 Alpha = 1.0 } })
+        stops.Push(sit.GradientStop { Offset = 1.0 Color = sit.Rgba { Red = 0.0 Green = 0.0 Blue = 0.02 Alpha = 1.0 } })
+        const start = sit.WidgetPoint { X = 0.0 Y = 0.0 }
+        const end = sit.WidgetPoint { X = 0.0 Y = f64.From(height) }
+        snap.AppendLinearGradient(full.X, full.Y, full.Width, full.Height, start.X, start.Y, end.X, end.Y, stops)
+        const vx = self.CardRect().X + self.CardRect().Width / 2.0
+        const vy = self.CardRect().Y - self.CardRect().Height * 0.42
+        const center = sit.WidgetPoint { X = vx Y = vy }
+        const glow = tinted(self.Accent(), 0.30 * self.IntroKept())
+        const clear = tinted(self.Accent(), 0.0)
+        var glowStops = col.NewVec<sit.GradientStop>()
+        glowStops.Push(sit.GradientStop { Offset = 0.0 Color = glow })
+        glowStops.Push(sit.GradientStop { Offset = 1.0 Color = clear })
+        snap.AppendRadialGradient(full.X, full.Y, full.Width, full.Height, center.X, center.Y, f64.From(width) * 0.42, f64.From(height) * 0.36, 0.0, 1.0, glowStops)
+        const travel = f64.From(self.Selected()) if sinty.MotionReduced() else self.PositionKept()
+        const reach = numeric.Sqrt(f64.From(width) * f64.From(width) + f64.From(height) * f64.From(height)) * 0.6
+        for i in range(0, TimeTravelViewStars(), 1) {
+            var r = self.StarRadius().At(i) + travel * 0.045
+            r = r - numeric.Floor(r)
+            const rr = r * r * reach
+            const x = vx + numeric.Cos(self.StarAngle().At(i)) * rr
+            const y = vy + numeric.Sin(self.StarAngle().At(i)) * rr * 0.8
+            if x < 0.0 || y < 0.0 || x > f64.From(width) || y > f64.From(height) continue
+            const size = self.StarSize().At(i) * (0.4 + r)
+            const c = sit.Rgba { Red = 0.85 Green = 0.9 Blue = 1.0 Alpha = self.StarLight().At(i) * numeric.Min(1.0, r * 4.0) * self.IntroKept() }
+            const dot = sit.WidgetBounds { X = x - size / 2.0 Y = y - size / 2.0 Width = size Height = size }
+            const outline = dot
+            const radius = size / 2.0
+            snap.PushRoundedClip(outline.X, outline.Y, outline.Width, outline.Height, radius)
+            snap.AppendColor(c, dot.X, dot.Y, dot.Width, dot.Height)
+            snap.Pop()
+        }
+    }
+
+    fn DrawGenericFrame(self, snap sit.Snapshot, item SnapshotItem, w f64, h f64) void {
+        const rect = sit.WidgetBounds { X = 0.0 Y = 0.0 Width = w Height = h }
+        const outline = rect
+        const radius = 14.0
+        const ink = self.Card().base().GetColor()
+        const light = (ink.Red + ink.Green + ink.Blue) / 3.0 < 0.5
+        const bg = sit.Rgba { Red = 0.96 Green = 0.957 Blue = 0.95 Alpha = 1.0 } if light else sit.Rgba { Red = 0.13 Green = 0.14 Blue = 0.18 Alpha = 1.0 }
+        const header = sit.Rgba { Red = 0.93 Green = 0.93 Blue = 0.935 Alpha = 1.0 } if light else sit.Rgba { Red = 0.17 Green = 0.18 Blue = 0.23 Alpha = 1.0 }
+        const line = tinted(ink, 0.08)
+        const text = tinted(ink, 0.75)
+        snap.PushRoundedClip(outline.X, outline.Y, outline.Width, outline.Height, radius)
+        snap.AppendColor(bg, rect.X, rect.Y, rect.Width, rect.Height)
+        const head = sit.WidgetBounds { X = 0.0 Y = 0.0 Width = w Height = 56.0 }
+        snap.AppendColor(header, head.X, head.Y, head.Width, head.Height)
+        for i in range(0, 9, 1) {
+            const y = f64.From(88 + i * 34)
+            if y + 18.0 > h break
+            const icon = sit.WidgetBounds { X = 20.0 Y = y Width = 22.0 Height = 20.0 }
+            snap.AppendColor(line, icon.X, icon.Y, icon.Width, icon.Height)
+            const bar = sit.WidgetBounds { X = 56.0 Y = y + 5.0 Width = w * (0.22 + f64.From(i * 37 % 30) / 100.0) Height = 10.0 }
+            snap.AppendColor(line, bar.X, bar.Y, bar.Width, bar.Height)
+        }
+        const layout = drawing.WidgetTextLayout(self.base, (tr("Home") if self.ImageFolder() == "" else values.BaseName(self.ImageFolder())) + "  ·  " + item.Title())
+        layout.SetWidth(values.IntOfF64((w - 40.0) * f64.From(1024)))
+        layout.SetEllipsize(sit.EllipsizeMode.End)
+        snap.Save()
+        snap.Translate(20.0, 18.0)
+        layout.AppendTo(snap, text)
+        snap.Restore()
+        snap.Pop()
+    }
+
+    fn DrawFrame(self, snap sit.Snapshot, index i32, d f64) void {
+        var scale = 0.0
+        var cx = 0.0
+        var cy = 0.0
+        self.DepthTransform(d, &scale, &cx, &cy)
+        const alpha = self.FrameAlpha(d) * self.IntroKept()
+        if alpha <= 0.01 return
+        const w = self.CardRect().Width
+        const h = self.CardRect().Height
+        snap.Save()
+        snap.Translate(cx, cy)
+        snap.Scale(scale, scale)
+        snap.Translate(-w / 2.0, -h / 2.0)
+        snap.PushOpacity(alpha)
+        const rect = sit.WidgetBounds { X = 0.0 Y = 0.0 Width = w Height = h }
+        const outline2 = rect
+        const radius = 14.0
+        const shadow = sit.Rgba { Red = 0.0 Green = 0.0 Blue = 0.0 Alpha = 0.45 }
+        snap.AppendOutsetShadow(outline2.X, outline2.Y, outline2.Width, outline2.Height, radius, shadow, 0.0, 10.0, 0.0, 30.0)
+        if index == self.Selected() {
+            snap.Translate(-self.CardRect().X, -self.CardRect().Y)
+            sit.SnapshotChild(snap, self.Card().base())
+        } else {
+            match self.Items().At(index).Image() {
+                Some(image): { snap.AppendPaintable(image, w, h) }
+                None: { self.DrawGenericFrame(snap, self.Items().At(index), w, h) }
+            }
+        }
+        snap.Pop()
+        const dim = numeric.Min(0.55, d * 0.09) if d > 0.0 else 0.0
+        if dim > 0.0 {
+            snap.PushRoundedClip(outline2.X, outline2.Y, outline2.Width, outline2.Height, radius)
+            const veil = sit.Rgba { Red = 0.01 Green = 0.02 Blue = 0.06 Alpha = dim }
+            snap.AppendColor(veil, rect.X, rect.Y, rect.Width, rect.Height)
+            snap.Pop()
+        }
+        snap.Restore()
+    }
+
+    fn Snapshot(self, snap sit.Snapshot) void {
+        const width = self.base.GetWidth()
+        const height = self.base.GetHeight()
+        self.DrawBackground(snap, width, height)
+        if self.Items().Size() == 0 return
+        const entry = (1.0 - self.IntroKept()) * 1.6
+        const far = values.IntOfF64(numeric.Floor(self.PositionKept() + TimeTravelViewMaxDepth() + entry))
+        for i in range(numeric.MinInt(self.Items().Size() - 1, far), 0 - 1, -1) {
+            const d = f64.From(i) - self.PositionKept() + (0.0 if sinty.MotionReduced() else entry)
+            if d <= -1.0 || d > TimeTravelViewMaxDepth() + entry continue
+            if i == self.Selected() && !self.FadeFrom().IsNone() continue
+            self.DrawFrame(snap, i, d)
+        }
+        if !self.FadeFrom().IsNone() {
+            var scale = 0.0
+            var cx = 0.0
+            var cy = 0.0
+            self.DepthTransform(f64.From(self.Selected()) - self.PositionKept(), &scale, &cx, &cy)
+            const w = self.CardRect().Width
+            const h = self.CardRect().Height
+            snap.Save()
+            snap.Translate(self.CardRect().X, self.CardRect().Y)
+            const baseRect = sit.WidgetBounds { X = 0.0 Y = 0.0 Width = w Height = h }
+            const outline = baseRect
+            const radius = 14.0
+            const ink = self.Card().base().GetColor()
+            const light = (ink.Red + ink.Green + ink.Blue) / 3.0 < 0.5
+            const paper = sit.Rgba { Red = 0.96 Green = 0.957 Blue = 0.95 Alpha = 1.0 } if light else sit.Rgba { Red = 0.13 Green = 0.14 Blue = 0.18 Alpha = 1.0 }
+            snap.PushRoundedClip(outline.X, outline.Y, outline.Width, outline.Height, radius)
+            snap.AppendColor(paper, baseRect.X, baseRect.Y, baseRect.Width, baseRect.Height)
+            snap.Pop()
+            snap.PushOpacity(1.0 - self.FadeKept())
+            snap.AppendPaintable(values.Must(self.FadeFrom()), w, h)
+            snap.Pop()
+            snap.Restore()
+            snap.PushOpacity(self.FadeKept())
+            sit.SnapshotChild(snap, self.Card().base())
+            snap.Pop()
+        }
+        snap.PushOpacity(self.IntroKept())
+        sit.SnapshotChild(snap, self.Timeline().base)
+        sit.SnapshotChild(snap, self.Arrows())
+        sit.SnapshotChild(snap, self.Bar())
+        snap.Pop()
+        if self.QuickLook().base.GetVisible() {
+            sit.SnapshotChild(snap, self.QuickLook().base)
+        }
+    }
+
+    fn Preview(self, e EntryItem) void {
+        const item = self.Items().At(self.Selected())
+        const snapshotId = e.Origin() if e.Origin() != "" else item.IdValue()
+        const present = item.Live() && e.Change() != "removed"
+        const got = self.fileToShow(present, snapshotId, e.Path()) else fault {
+            self.EmitToast(sinty.NewLiveToast(ErrorText(fault)))
+            return
+        }
+        if showInShell(got) return
+        self.QuickLook().ShowFile(e, got, "" if present else item.Title(), !present)
+    }
+
+    fn fileToShow(self, present bool, snapshot String, path String) Result<String, values.Fault> {
+        if present return .Ok(values.JoinPath([values.HomeDirectory(), strings.Copy(path)]))
+        self.App().Daemon().GetFile(snapshot, path)
+    }
+
+    fn SnapshotFor(self, e EntryItem) String {
+        if e.Origin() != "" && (e.Change() == "removed" || self.Items().At(self.Selected()).Live()) return e.Origin()
+        return self.Items().At(self.Selected()).IdValue()
+    }
+
+    fn Restore(self, target String) void {
+        var sel = self.Card().SelectedItems()
+        if sel.Size() == 0 && self.Card().Folder() != "" {
+            const here = NewEntryItem()
+            here.SetPath(self.Card().Folder())
+            here.SetName(values.BaseName(self.Card().Folder()))
+            here.SetKind("directory")
+            here.SetOrigin(self.Items().At(self.Selected()).IdValue())
+            sel.Add(here.Clone())
+        }
+        if self.Items().At(self.Selected()).Live() {
+            const onlyRemoved = cells.Handles<EntryItem>()
+            for e in sel.Items() {
+                if e.Change() == "removed" {
+                    onlyRemoved.Add(e.Clone())
+                }
+            }
+            sel = onlyRemoved.Clone()
+        }
+        if sel.Size() == 0 return
+        self.RestoreItems(sel, target)
+    }
+
+    fn RestoreItems(self, sel cells.List<EntryItem>, target String) void {
+        const groups = cells.TextMap<cells.List<String>>(fn(value cells.List<String>) cells.List<String> { value.Clone() })
+        for e in sel.Items() {
+            const id = self.SnapshotFor(e)
+            if id == "" continue
+            var g = values.ValueOr<cells.List<String>>(groups.Get(id), cells.NullList<String>())
+            if g.IsNull() {
+                g = cells.Texts()
+                groups.Set(strings.Copy(id), g.Clone())
+            }
+            g.Add(e.Path())
+        }
+        var conflicts = cells.Texts()
+        for id in groups.Keys().Items() {
+            const found = self.App().Daemon().CheckRestore(id, groups.At(id), target) else fault {
+                self.EmitToast(sinty.NewLiveToast(ErrorText(fault)))
+                return
+            }
+            for path in found.Items() { conflicts.Add(strings.Copy(path)) }
+        }
+        var policy = "keep-both"
+        if conflicts.Size() > 0 {
+            const choice = self.AskConflict(conflicts) else { return }
+            policy = choice
+        }
+        var done = cells.Texts()
+        for id2 in groups.Keys().Items() {
+            const restored = self.App().Daemon().Restore(id2, groups.At(id2), target, policy) else fault {
+                self.EmitToast(sinty.NewLiveToast(ErrorText(fault)))
+                return
+            }
+            for path in restored.Items() { done.Add(strings.Copy(path)) }
+        }
+        if done.Size() == 0 return
+        const first = done.At(0)
+        const t = sinty.NewLiveToast(i18n.Fill1(tr("Restored “%s”"), values.BaseName(first)) if done.Size() == 1 else i18n.Fill1(i18n.TrNIn("singularity-backups", "Restored %d item", "Restored %d items", done.Size()), format.I32(done.Size())))
+        t.SetButtonLabel(tr("Show in Files"))
+        const owner = self.Clone()
+        const first2 = strings.Copy(first)
+        discard t.OnButtonClicked(fn() void capture($owner, $first2) {
+            owner.ShowInFiles(first2)
+        })
+        self.Leave()
+        self.Window().base().AddLiveToast(t)
+    }
+
+    fn ShowInFiles(self, path String) void {
+        const shown = strings.Copy(path)
+        fibers.Start(fn() void capture($shown) {
+            const link = appcore.SessionLink() else fault {
+                values.Warn("Backups: " + fault.Message)
+                return
+            }
+            const manager = "org.freedesktop.FileManager1"
+            const uris = appcore.VariantStrv(cells.TextsOf([platform.FileForPath(shown).GetUri()]))
+            const asked = link.Call(
+                manager,
+                "/org/freedesktop/FileManager1",
+                manager,
+                "ShowItems",
+                appcore.VariantTuple(appcore.VariantsOf([uris, appcore.VariantString("")])),
+                "",
+                5000
+            )
+            match asked {
+                Ok(_): {}
+                Err(_): {}
+            }
+        })
+    }
+
+    fn AskConflict(self, conflicts cells.List<String>) Option<String> {
+        const title = i18n.Fill1(tr("“%s” Already Exists"), values.BaseName(conflicts.At(0))) if conflicts.Size() == 1 else i18n.Fill1(i18n.TrNIn("singularity-backups", "%d Item Already Exists", "%d Items Already Exist", conflicts.Size()), format.I32(conflicts.Size()))
+        const dialog = sinty.NewApplicationConfirmDialog(
+            self.App().Native(),
+            title,
+            "dev.sinty.backups",
+            tr("Keep both, and the restored copy gets “restored” in its name, or replace the current version. A replaced version goes to the Trash."),
+            tr("Keep Both"),
+            sinty.ConfirmActionStyle.Suggested
+        )
+        dialog.SetSecondary(tr("Replace"), sinty.ConfirmActionStyle.Destructive)
+        OverWindow(self.App(), dialog)
+        fibers.Await<Option<String>>(
+            fn(given fibers.Answer<Option<String>>) void capture(dialog) {
+                const back = given.Clone()
+                dialog.OnResponse(
+                    fn(answer sinty.ConfirmResponse) void capture($back) {
+                        match answer {
+                            Primary: { back.Give(.Some("keep-both")) }
+                            Secondary: { back.Give(.Some("replace")) }
+                            _: { back.Give(.None) }
+                        }
+                    }
+                )
+                dialog.Present()
+            }
+        )
+    }
+
+    fn RestoreToFolder(self) void {
+        const folder = PickFolderNamed(self.App(), tr("Restore To"), tr("Restore Here"), "") else { return }
+        self.Restore(folder)
+    }
+
+    fn ConfirmRestoreAll(self) void {
+        const item = self.Items().At(self.Selected())
+        if item.Live() return
+        const dialog = sinty.NewApplicationConfirmDialog(
+            self.App().Native(),
+            tr("Restore Everything?"),
+            "dev.sinty.backups",
+            fill("Restores every home file to %s. Newer files stay.", item.Title()),
+            tr("Restore Everything"),
+            sinty.ConfirmActionStyle.Destructive
+        )
+        OverWindow(self.App(), dialog)
+        const apps = sit.NewCheckButtonWithLabel(tr("Also reinstall the apps from this backup"))
+        apps.SetActive(item.Providers().Contains("flatpak"))
+        apps.SetVisible(item.Providers().Contains("flatpak"))
+        dialog.CustomArea().Append(apps)
+        const system = sit.NewCheckButtonWithLabel(tr("Also restore the system configuration"))
+        system.SetActive(false)
+        system.SetVisible(item.Providers().Contains("abroot"))
+        dialog.CustomArea().Append(system)
+        const item3 = item.Clone()
+        const owner2 = self.Clone()
+        dialog.OnResponse(fn(answer sinty.ConfirmResponse) void capture(apps, system, $item3, $owner2) {
+            match answer {
+                Primary: {}
+                _: { return }
+            }
+            const providers = values.NewVar<cells.List<String>>(cells.TextsOf(["userdata"]), fn(value cells.List<String>) cells.List<String> { value.Clone() })
+            if apps.GetActive() && apps.GetVisible() {
+                providers.Get().Add("flatpak")
+            }
+            if system.GetActive() && system.GetVisible() {
+                providers.Get().Add("abroot")
+            }
+            const owner = owner2.Clone()
+            const item2 = item3.Clone()
+            const providers2 = providers.Clone()
+            fibers.Start(fn() void capture($owner, $item2, $providers2) {
+                owner.RunRestoreAll(item2.IdValue(), providers2.Get())
+            })
+        })
+        dialog.Present()
+    }
+
+    fn RunRestoreAll(self, id String, providers cells.List<String>) void {
+        const done = self.App().Daemon().RestoreAll(id, providers) else fault {
+            self.EmitToast(sinty.NewLiveToast(ErrorText(fault)))
+            return
+        }
+        discard done
+        self.Leave()
+        self.Window().base().AddLiveToast(sinty.NewLiveToast(tr("Everything was restored")))
+    }
+
+    fn moving(self) timeTravelMotion { timeTravelMotion { scene = self.Clone() } }
+
+    /// Waits until the backups are listed and the first one is shown. Runs inside a fiber.
+    fn WaitStarted(self) void {
+        while !self.Started() && !self.Closing() { fibers.Sleep(20) }
+    }
+}
+
+fn NoTimeTravelView() TimeTravelView { TimeTravelView { base = sit.NoWidget() cell = cells.NullCell<timeTravelViewData>() } }
+
+fn timeTravelViewFields() timeTravelViewData {
+
+    timeTravelViewData {
+        position = 0.0
+        intro = 0.0
+        fade = 1.0
+        fadeFrom = .None
+        selected = 0
+        items = cells.Handles<SnapshotItem>()
+        imageFolder = ""
+        versionIds = cells.TextSet()
+        versionsPath = ""
+        card = NoSnapshotBrowser()
+        timeline = NoTimeline()
+        bar = .None
+        dateLabel = .None
+        restoreButton = .None
+        moreButton = .None
+        arrows = .None
+        olderButton = .None
+        newerButton = .None
+        quickLook = NoQuickLook()
+        starAngle = values.RealsFilled(TimeTravelViewStars(), 0.0)
+        starRadius = values.RealsFilled(TimeTravelViewStars(), 0.0)
+        starSize = values.RealsFilled(TimeTravelViewStars(), 0.0)
+        starLight = values.RealsFilled(TimeTravelViewStars(), 0.0)
+        accent = sit.Rgba { Red = 0.36 Green = 0.62 Blue = 1.0 Alpha = 1.0 }
+        closing = false
+        resumeSnapshot = .None
+        pointerOverCard = false
+        ttGroup = .None
+        cardRect = sit.WidgetBounds { X = 0.0 Y = 0.0 Width = 0.0 Height = 0.0 }
+        app = NoBackupsApp()
+        window = NoBackupsWindow()
+        started = false
+        exitRequestedEvent = cells.NewSignal<bool>()
+        toastEvent = cells.NewSignal<sinty.LiveToast>()
+        noticeEvent = cells.NewSignal<String>()
+    }
+}
+
+struct timeTravelMotion implements sinty.Animatable {
+    scene TimeTravelView
+
+    fn MotionKey(self) String { "time-travel-" + format.U64(self.scene.Id()) }
+
+    fn ClockWidget(self) Option<sit.WidgetRef> { .Some(self.scene.base) }
+
+    fn ReadNumber(self, property String) f64 {
+        if property == "position" return self.scene.Position()
+        if property == "fade" return self.scene.Fade()
+        self.scene.Intro()
+    }
+
+    fn WriteNumber(self, property String, value f64) void {
+        if property == "position" {
+            self.scene.SetPosition(value)
+            return
+        }
+        if property == "fade" {
+            self.scene.SetFade(value)
+            return
+        }
+        self.scene.SetIntro(value)
+    }
+}
+
+fn tinted(color sit.Rgba, alpha f64) sit.Rgba {
+    sit.Rgba { Red = color.Red Green = color.Green Blue = color.Blue Alpha = alpha }
+}
+
+/// Asks the desktop to preview a file, and tells whether it did.
+fn showInShell(file String) bool {
+    const link = appcore.SessionLink() else { return false }
+    const bus = "org.freedesktop.DBus"
+    const desktop = "dev.sinty.desktop"
+    const owned = link.Call(
+        bus,
+        "/org/freedesktop/DBus",
+        bus,
+        "NameHasOwner",
+        appcore.VariantTuple(appcore.VariantsOf([appcore.VariantString(desktop)])),
+        "(b)",
+        1000
+    ) else { return false }
+    if !owned.GetChildValue(0).GetBoolean() return false
+    const uris = appcore.VariantStrv(cells.TextsOf([platform.FileForPath(file).GetUri()]))
+    const shown = link.CallRunning(
+        desktop,
+        "/dev/sinty/shell/Preview",
+        "dev.sinty.shell.Preview",
+        "ShowPreviews",
+        appcore.VariantTuple(appcore.VariantsOf([uris, appcore.VariantInt32(0), appcore.VariantString("dev.sinty.backups")])),
+        "",
+        3000
+    ) else { return false }
+    discard shown
+    true
+}
+
+fn freshTimeTravelView() TimeTravelView {
+    const base = sit.NewCustomWidget("widget")
+    base.SetRequestMode(sit.SizeRequestMode.ConstantSize)
+    base.OnMeasure(
+        fn(orientation sit.Orientation, forSize i32) sit.CustomMeasure {
+            match orientation {
+                Horizontal: timelineMeasure(560, 560)
+                Vertical: timelineMeasure(420, 420)
+            }
+        }
+    )
+    TimeTravelView { base = base.AsWidget() cell = cells.NewCell(timeTravelViewFields()) }
+}
+
+fn NewTimeTravelView(app BackupsApp, window BackupsWindow) TimeTravelView {
+    const made = freshTimeTravelView()
+    made.SetApp(app.Clone())
+    made.SetWindow(window.Clone())
+    made.base.AddCssClass("time-travel")
+    made.base.SetFocusable(true)
+    const rng = platform.NewRandWithSeed(20260928)
+    for i in range(0, TimeTravelViewStars(), 1) {
+        made.StarAngle().Set(i, rng.DoubleRange(0.0, 2.0 * numeric.Pi()))
+        made.StarRadius().Set(i, rng.NextDouble())
+        made.StarSize().Set(i, rng.DoubleRange(0.6, 2.2))
+        made.StarLight().Set(i, rng.DoubleRange(0.25, 0.95))
+    }
+    match sit.ParseRgba(sinty.CurrentAccentHex()) {
+        Some(color): { made.SetAccent(color) }
+        None: {}
+    }
+    const surface = values.Must(made.base.AsCustomWidget())
+    const placed = made.Clone()
+    surface.OnAllocate(fn(width i32, height i32, baseline i32) void capture($placed) { placed.allocate(width, height) })
+    const drawn = made.Clone()
+    surface.OnDraw(fn(snapshot sit.Snapshot, width i32, height i32) void capture($drawn) { drawn.Snapshot(snapshot) })
+    made.SetCard(NewSnapshotBrowser(made.App()))
+    made.Card().base().SetParent(made.base)
+    const owner = made.Clone()
+    discard made.Card().OnFolderChanged(fn(f String) void capture($owner) {
+        owner.ClearImages()
+        owner.SetImageFolder(strings.Copy(f))
+    })
+    const owner3 = made.Clone()
+    discard made.Card().OnPreviewRequested(fn(e EntryItem) void capture($owner3) {
+        const owner2 = owner3.Clone()
+        const e2 = e.Clone()
+        fibers.Start(fn() void capture($owner2, $e2) {
+            owner2.Preview(e2)
+        })
+    })
+    const owner4 = made.Clone()
+    discard made.Card().OnSelectionChanged(fn() void capture($owner4) {
+        owner4.SyncActions()
+    })
+    made.SetTimeline(NewTimeline())
+    made.Timeline().ApplyAccent(made.Accent())
+    made.Timeline().base.SetParent(made.base)
+    const owner5 = made.Clone()
+    discard made.Timeline().OnActivated(fn(i i32) void capture($owner5) {
+        owner5.Navigate(i)
+    })
+    made.SetArrows(sit.NewBox(sit.Orientation.Vertical, 10))
+    made.Arrows().AddCssClass("tt-arrows")
+    made.SetOlderButton(sit.NewButtonFromIconName("go-up-symbolic"))
+    made.OlderButton().SetTooltipText(tr("Older (Page Up)"))
+    made.OlderButton().AddCssClass("tt-arrow")
+    const owner6 = made.Clone()
+    discard made.OlderButton().OnClicked(fn() void capture($owner6) {
+        owner6.Step(1)
+    })
+    made.SetNewerButton(sit.NewButtonFromIconName("go-down-symbolic"))
+    made.NewerButton().SetTooltipText(tr("Newer (Page Down)"))
+    made.NewerButton().AddCssClass("tt-arrow")
+    const owner7 = made.Clone()
+    discard made.NewerButton().OnClicked(fn() void capture($owner7) {
+        owner7.Step(-1)
+    })
+    made.Arrows().Append(made.OlderButton())
+    made.Arrows().Append(made.NewerButton())
+    made.Arrows().SetParent(made.base)
+    made.SetBar(sit.NewBox(sit.Orientation.Horizontal, 12))
+    made.Bar().AddCssClass("tt-bar")
+    const cancel = sit.NewButtonWithLabel(tr("Cancel"))
+    cancel.AddCssClass("pill")
+    const owner8 = made.Clone()
+    discard cancel.OnClicked(fn() void capture($owner8) {
+        owner8.Leave()
+    })
+    made.Bar().Append(cancel)
+    made.SetDateLabel(sit.NewLabel(""))
+    made.DateLabel().AddCssClass("tt-date")
+    made.DateLabel().SetWidthChars(24)
+    made.Bar().Append(made.DateLabel())
+    made.SetMoreButton(sit.NewMenuButton())
+    made.MoreButton().SetIconName("view-more-symbolic")
+    made.MoreButton().SetTooltipText(tr("More Restore Options"))
+    made.MoreButton().AddCssClass("pill")
+    const menu = sit.NewMenu()
+    menu.Append(.Some(tr("Restore To…")), .Some("tt.restore-to"))
+    menu.Append(.Some(tr("Restore Everything From This Backup…")), .Some("tt.restore-all"))
+    menu.Append(.Some(tr("Quick Look")), .Some("tt.preview"))
+    made.MoreButton().SetMenuModel(menu)
+    values.Must(made.MoreButton().GetPopover()).AddCssClass("singularity-app-menu")
+    made.Bar().Append(made.MoreButton())
+    made.SetRestoreButton(sit.NewButtonWithLabel(tr("Restore")))
+    made.RestoreButton().AddCssClass("pill")
+    made.RestoreButton().AddCssClass("suggested-action")
+    const owner10 = made.Clone()
+    discard made.RestoreButton().OnClicked(fn() void capture($owner10) {
+        const owner9 = owner10.Clone()
+        fibers.Start(fn() void capture($owner9) {
+            owner9.Restore("")
+        })
+    })
+    made.Bar().Append(made.RestoreButton())
+    made.Bar().SetParent(made.base)
+    made.SetQuickLook(NewQuickLook())
+    made.QuickLook().base.SetVisible(false)
+    const owner12 = made.Clone()
+    discard made.QuickLook().OnRestoreRequested(fn(e EntryItem) void capture($owner12) {
+        owner12.QuickLook().Close()
+        const owner11 = owner12.Clone()
+        const e2 = e.Clone()
+        fibers.Start(fn() void capture($owner11, $e2) {
+            owner11.RestoreItems(TimeTravelViewSingle(e2), "")
+        })
+    })
+    made.QuickLook().base.SetParent(made.base)
+    const group = sit.NewActionGroup()
+    made.SetTtGroup(.Some(group))
+    const restoreTo = sit.NewSimpleAction("restore-to", .None)
+    const owner14 = made.Clone()
+    const chosen = fn() void capture($owner14) {
+        const owner13 = owner14.Clone()
+        fibers.Start(fn() void capture($owner13) {
+            owner13.RestoreToFolder()
+        })
+    }
+    discard restoreTo.OnActivate(fn(_value Option<gvariant.Variant>) void capture($chosen) { chosen() })
+    group.AddAction(restoreTo)
+    const restoreAll = sit.NewSimpleAction("restore-all", .None)
+    const owner15 = made.Clone()
+    const chosen2 = fn() void capture($owner15) {
+        owner15.ConfirmRestoreAll()
+    }
+    discard restoreAll.OnActivate(fn(_value Option<gvariant.Variant>) void capture($chosen2) { chosen2() })
+    group.AddAction(restoreAll)
+    const previewAction = sit.NewSimpleAction("preview", .None)
+    const owner17 = made.Clone()
+    const chosen3 = fn() void capture($owner17) {
+        const sel = owner17.Card().SelectedItems()
+        if sel.Size() > 0 {
+            const owner16 = owner17.Clone()
+            const sel2 = sel.Clone()
+            fibers.Start(fn() void capture($owner16, $sel2) {
+                owner16.Preview(sel2.At(0))
+            })
+        }
+    }
+    discard previewAction.OnActivate(fn(_value Option<gvariant.Variant>) void capture($chosen3) { chosen3() })
+    group.AddAction(previewAction)
+    made.base.InsertActionGroup("tt", group)
+    const keys = sit.NewEventControllerKey()
+    keys.SetPropagationPhase(sit.PropagationPhase.Capture)
+    const owner19 = made.Clone()
+    discard keys.OnKeyPressed(fn(keyval u32, code u32, stateValue u32) bool capture($owner19) {
+        if keyval == sit.KeyEscape() {
+            if owner19.QuickLook().base.GetVisible() {
+                owner19.QuickLook().Close()
+            } else {
+                owner19.Leave()
+            }
+            return true
+        }
+        if keyval == sit.Keyspace() && !owner19.QuickLook().base.GetVisible() {
+            const sel = owner19.Card().SelectedItems()
+            if sel.Size() > 0 {
+                const owner18 = owner19.Clone()
+                const sel2 = sel.Clone()
+                fibers.Start(fn() void capture($owner18, $sel2) {
+                    owner18.Preview(sel2.At(0))
+                })
+                return true
+            }
+            return false
+        }
+        const ctrl = (stateValue & sit.ModifierTypeControlMask()) != 0
+        if keyval == sit.KeyPage_Up() || ctrl && keyval == sit.KeyUp() {
+            owner19.Step(1)
+            return true
+        }
+        if keyval == sit.KeyPage_Down() || ctrl && keyval == sit.KeyDown() {
+            owner19.Step(-1)
+            return true
+        }
+        return false
+    })
+    made.base.AddController(keys)
+    const scroll = sit.NewEventControllerScroll(sit.EventControllerScrollFlagsVertical() | sit.EventControllerScrollFlagsDiscrete())
+    const owner20 = made.Clone()
+    discard scroll.OnScroll(fn(dx f64, dy f64) bool capture($owner20) {
+        if owner20.PointerOverCard() return false
+        if dy < 0.0 {
+            owner20.Step(1)
+        } else {
+            if dy > 0.0 {
+                owner20.Step(-1)
+            }
+        }
+        return true
+    })
+    made.base.AddController(scroll)
+    const motion = sit.NewEventControllerMotion()
+    const owner21 = made.Clone()
+    discard motion.OnMotion(fn(x f64, y f64) void capture($owner21) {
+        const over = match owner21.Card().base().ComputeBounds(owner21.base) {
+            Some(place): insideBounds(place, x, y)
+            None: false
+        }
+        owner21.SetPointerOverCard(over)
+    })
+    made.base.AddController(motion)
+    const synced = made.Clone()
+    discard made.App().Daemon().OnPropertiesChanged(fn() void capture($synced) { synced.SyncActions() })
+    made
+}
+
+fn TimeTravelViewFocal() f64 { 3.2 }
+
+fn TimeTravelViewMaxDepth() f64 { 7.5 }
+
+fn TimeTravelViewTimelineGap() i32 { 8 }
+
+fn TimeTravelViewStars() i32 { 180 }
+
+fn TimeTravelViewSingle(e EntryItem) cells.List<EntryItem> {
+    const l = cells.Handles<EntryItem>()
+    l.Add(e.Clone())
+    return l
+}

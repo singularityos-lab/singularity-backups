@@ -1,0 +1,737 @@
+package main
+
+import backups.engine as engine
+import sinty
+import sinty.appcore
+import sinty.cells
+import sinty.fibers
+import sinty.i18n
+import sinty.numeric
+import sinty.values
+import sit
+import sit.gio
+import std.format
+import std.text as strings
+
+struct overviewPageData {
+    ring sinty.CircularProgress
+    heroIcon Option<sit.Image>
+    stateLabel Option<sit.Label>
+    lastLabel Option<sit.Label>
+    nextLabel Option<sit.Label>
+    itemLabel Option<sit.Label>
+    errorBanner Option<sinty.Banner>
+    waitingBanner Option<sinty.Banner>
+    warningsBanner Option<sinty.Banner>
+    lastWarnings cells.List<String>
+    destRow Option<sinty.ActionRow>
+    usageLabel Option<sit.Label>
+    usageBar Option<sit.LevelBar>
+    browseRow Option<sinty.ActionRow>
+    verifyRow Option<sinty.ActionRow>
+    verifyButton Option<sit.Button>
+    contents Option<sinty.PreferencesGroup>
+    sourceRows cells.List<sit.WidgetRef>
+    exclusionsRow Option<sinty.ActionRow>
+    scheduleRow Option<sinty.ActionRow>
+    clockTick u32
+    reloading bool
+    daemonWork Option<sinty.BackgroundWork>
+    askingPid bool
+    app BackupsApp
+    browseRequestedEvent cells.Signal<bool>
+    exclusionsRequestedEvent cells.Signal<bool>
+    changeDestinationEvent cells.Signal<bool>
+    toastEvent cells.Signal<sinty.LiveToast>
+}
+
+struct OverviewPage implements cells.Handle<OverviewPage> {
+    native Option<sit.Box>
+    cell cells.Cell<overviewPageData>
+
+    fn Clone(self) OverviewPage { OverviewPage { native = self.native cell = self.cell.Clone() } }
+
+    fn Same(self, other OverviewPage) bool { self.cell.Same(other.cell) }
+
+    fn IsNull(self) bool { self.cell.IsNull() }
+
+    fn Id(self) u64 { self.cell.Id() }
+
+    fn base(self) sit.Box { values.Must(self.native) }
+
+    fn Ring(self) sinty.CircularProgress { cells.Read(self.cell, fn(data overviewPageData) sinty.CircularProgress { data.ring }) }
+
+    fn SetRing(self, value sinty.CircularProgress) void { self.cell.Edit(fn(&data overviewPageData) void capture(value) { data.ring = value }) }
+
+    fn HeroIcon(self) sit.Image { cells.Read(self.cell, fn(data overviewPageData) sit.Image { values.Must(data.heroIcon) }) }
+
+    fn SetHeroIcon(self, value sit.Image) void { self.cell.Edit(fn(&data overviewPageData) void capture(value) { data.heroIcon = .Some(value) }) }
+
+    fn StateLabel(self) sit.Label { cells.Read(self.cell, fn(data overviewPageData) sit.Label { values.Must(data.stateLabel) }) }
+
+    fn SetStateLabel(self, value sit.Label) void { self.cell.Edit(fn(&data overviewPageData) void capture(value) { data.stateLabel = .Some(value) }) }
+
+    fn LastLabel(self) sit.Label { cells.Read(self.cell, fn(data overviewPageData) sit.Label { values.Must(data.lastLabel) }) }
+
+    fn SetLastLabel(self, value sit.Label) void { self.cell.Edit(fn(&data overviewPageData) void capture(value) { data.lastLabel = .Some(value) }) }
+
+    fn NextLabel(self) sit.Label { cells.Read(self.cell, fn(data overviewPageData) sit.Label { values.Must(data.nextLabel) }) }
+
+    fn SetNextLabel(self, value sit.Label) void { self.cell.Edit(fn(&data overviewPageData) void capture(value) { data.nextLabel = .Some(value) }) }
+
+    fn ItemLabel(self) sit.Label { cells.Read(self.cell, fn(data overviewPageData) sit.Label { values.Must(data.itemLabel) }) }
+
+    fn SetItemLabel(self, value sit.Label) void { self.cell.Edit(fn(&data overviewPageData) void capture(value) { data.itemLabel = .Some(value) }) }
+
+    fn ErrorBanner(self) sinty.Banner { cells.Read(self.cell, fn(data overviewPageData) sinty.Banner { values.Must(data.errorBanner) }) }
+
+    fn SetErrorBanner(self, value sinty.Banner) void { self.cell.Edit(fn(&data overviewPageData) void capture(value) { data.errorBanner = .Some(value) }) }
+
+    fn WaitingBanner(self) sinty.Banner { cells.Read(self.cell, fn(data overviewPageData) sinty.Banner { values.Must(data.waitingBanner) }) }
+
+    fn SetWaitingBanner(self, value sinty.Banner) void { self.cell.Edit(fn(&data overviewPageData) void capture(value) { data.waitingBanner = .Some(value) }) }
+
+    fn WarningsBanner(self) sinty.Banner { cells.Read(self.cell, fn(data overviewPageData) sinty.Banner { values.Must(data.warningsBanner) }) }
+
+    fn SetWarningsBanner(self, value sinty.Banner) void { self.cell.Edit(fn(&data overviewPageData) void capture(value) { data.warningsBanner = .Some(value) }) }
+
+    fn LastWarnings(self) cells.List<String> { cells.Read(self.cell, fn(data overviewPageData) cells.List<String> { data.lastWarnings.Clone() }) }
+
+    fn SetLastWarnings(self, value cells.List<String>) void { self.cell.Edit(fn(&data overviewPageData) void capture(value) { data.lastWarnings = value.Clone() }) }
+
+    fn DestRow(self) sinty.ActionRow { cells.Read(self.cell, fn(data overviewPageData) sinty.ActionRow { values.Must(data.destRow) }) }
+
+    fn SetDestRow(self, value sinty.ActionRow) void { self.cell.Edit(fn(&data overviewPageData) void capture(value) { data.destRow = .Some(value) }) }
+
+    fn UsageLabel(self) sit.Label { cells.Read(self.cell, fn(data overviewPageData) sit.Label { values.Must(data.usageLabel) }) }
+
+    fn SetUsageLabel(self, value sit.Label) void { self.cell.Edit(fn(&data overviewPageData) void capture(value) { data.usageLabel = .Some(value) }) }
+
+    fn UsageBar(self) sit.LevelBar { cells.Read(self.cell, fn(data overviewPageData) sit.LevelBar { values.Must(data.usageBar) }) }
+
+    fn SetUsageBar(self, value sit.LevelBar) void { self.cell.Edit(fn(&data overviewPageData) void capture(value) { data.usageBar = .Some(value) }) }
+
+    fn BrowseRow(self) sinty.ActionRow { cells.Read(self.cell, fn(data overviewPageData) sinty.ActionRow { values.Must(data.browseRow) }) }
+
+    fn SetBrowseRow(self, value sinty.ActionRow) void { self.cell.Edit(fn(&data overviewPageData) void capture(value) { data.browseRow = .Some(value) }) }
+
+    fn VerifyRow(self) sinty.ActionRow { cells.Read(self.cell, fn(data overviewPageData) sinty.ActionRow { values.Must(data.verifyRow) }) }
+
+    fn SetVerifyRow(self, value sinty.ActionRow) void { self.cell.Edit(fn(&data overviewPageData) void capture(value) { data.verifyRow = .Some(value) }) }
+
+    fn VerifyButton(self) sit.Button { cells.Read(self.cell, fn(data overviewPageData) sit.Button { values.Must(data.verifyButton) }) }
+
+    fn SetVerifyButton(self, value sit.Button) void { self.cell.Edit(fn(&data overviewPageData) void capture(value) { data.verifyButton = .Some(value) }) }
+
+    fn Contents(self) sinty.PreferencesGroup { cells.Read(self.cell, fn(data overviewPageData) sinty.PreferencesGroup { values.Must(data.contents) }) }
+
+    fn SetContents(self, value sinty.PreferencesGroup) void { self.cell.Edit(fn(&data overviewPageData) void capture(value) { data.contents = .Some(value) }) }
+
+    fn SourceRows(self) cells.List<sit.WidgetRef> { cells.Read(self.cell, fn(data overviewPageData) cells.List<sit.WidgetRef> { data.sourceRows.Clone() }) }
+
+    fn SetSourceRows(self, value cells.List<sit.WidgetRef>) void { self.cell.Edit(fn(&data overviewPageData) void capture(value) { data.sourceRows = value.Clone() }) }
+
+    fn ExclusionsRow(self) sinty.ActionRow { cells.Read(self.cell, fn(data overviewPageData) sinty.ActionRow { values.Must(data.exclusionsRow) }) }
+
+    fn SetExclusionsRow(self, value sinty.ActionRow) void { self.cell.Edit(fn(&data overviewPageData) void capture(value) { data.exclusionsRow = .Some(value) }) }
+
+    fn ScheduleRow(self) sinty.ActionRow { cells.Read(self.cell, fn(data overviewPageData) sinty.ActionRow { values.Must(data.scheduleRow) }) }
+
+    fn SetScheduleRow(self, value sinty.ActionRow) void { self.cell.Edit(fn(&data overviewPageData) void capture(value) { data.scheduleRow = .Some(value) }) }
+
+    fn ClockTick(self) u32 { cells.Read(self.cell, fn(data overviewPageData) u32 { data.clockTick }) }
+
+    fn SetClockTick(self, value u32) void { self.cell.Edit(fn(&data overviewPageData) void capture(value) { data.clockTick = value }) }
+
+    fn Reloading(self) bool { cells.Read(self.cell, fn(data overviewPageData) bool { data.reloading }) }
+
+    fn SetReloading(self, value bool) void { self.cell.Edit(fn(&data overviewPageData) void capture(value) { data.reloading = value }) }
+
+    fn DaemonWork(self) Option<sinty.BackgroundWork> { cells.Read(self.cell, fn(data overviewPageData) Option<sinty.BackgroundWork> { sharedWork(data.daemonWork) }) }
+
+    fn SetDaemonWork(self, value Option<sinty.BackgroundWork>) void { self.cell.Edit(fn(&data overviewPageData) void capture(value) { data.daemonWork = sharedWork(value) }) }
+
+    fn AskingPid(self) bool { cells.Read(self.cell, fn(data overviewPageData) bool { data.askingPid }) }
+
+    fn SetAskingPid(self, value bool) void { self.cell.Edit(fn(&data overviewPageData) void capture(value) { data.askingPid = value }) }
+
+    fn App(self) BackupsApp { cells.Read(self.cell, fn(data overviewPageData) BackupsApp { data.app.Clone() }) }
+
+    fn SetApp(self, value BackupsApp) void { self.cell.Edit(fn(&data overviewPageData) void capture(value) { data.app = value.Clone() }) }
+
+    fn OnBrowseRequested(self, $handler fn() void) u64 { cells.Read(self.cell, fn(data overviewPageData) cells.Signal<bool> { data.browseRequestedEvent.Clone() }).Connect(fn(_value bool) void capture($handler) { handler() }) }
+
+    fn EmitBrowseRequested(self) void { cells.Read(self.cell, fn(data overviewPageData) cells.Signal<bool> { data.browseRequestedEvent.Clone() }).Emit(true) }
+
+    fn ForgetBrowseRequested(self, id u64) void { cells.Read(self.cell, fn(data overviewPageData) cells.Signal<bool> { data.browseRequestedEvent.Clone() }).Disconnect(id) }
+
+    fn OnExclusionsRequested(self, $handler fn() void) u64 { cells.Read(self.cell, fn(data overviewPageData) cells.Signal<bool> { data.exclusionsRequestedEvent.Clone() }).Connect(fn(_value bool) void capture($handler) { handler() }) }
+
+    fn EmitExclusionsRequested(self) void { cells.Read(self.cell, fn(data overviewPageData) cells.Signal<bool> { data.exclusionsRequestedEvent.Clone() }).Emit(true) }
+
+    fn ForgetExclusionsRequested(self, id u64) void { cells.Read(self.cell, fn(data overviewPageData) cells.Signal<bool> { data.exclusionsRequestedEvent.Clone() }).Disconnect(id) }
+
+    fn OnChangeDestination(self, $handler fn() void) u64 { cells.Read(self.cell, fn(data overviewPageData) cells.Signal<bool> { data.changeDestinationEvent.Clone() }).Connect(fn(_value bool) void capture($handler) { handler() }) }
+
+    fn EmitChangeDestination(self) void { cells.Read(self.cell, fn(data overviewPageData) cells.Signal<bool> { data.changeDestinationEvent.Clone() }).Emit(true) }
+
+    fn ForgetChangeDestination(self, id u64) void { cells.Read(self.cell, fn(data overviewPageData) cells.Signal<bool> { data.changeDestinationEvent.Clone() }).Disconnect(id) }
+
+    fn OnToast(self, $handler fn(sinty.LiveToast) void) u64 { cells.Read(self.cell, fn(data overviewPageData) cells.Signal<sinty.LiveToast> { data.toastEvent.Clone() }).Connect($handler) }
+
+    fn EmitToast(self, toast sinty.LiveToast) void { cells.Read(self.cell, fn(data overviewPageData) cells.Signal<sinty.LiveToast> { data.toastEvent.Clone() }).Emit(toast) }
+
+    fn ForgetToast(self, id u64) void { cells.Read(self.cell, fn(data overviewPageData) cells.Signal<sinty.LiveToast> { data.toastEvent.Clone() }).Disconnect(id) }
+
+    fn DisconnectHandler(self, id u64) void {
+        cells.Read(self.cell, fn(data overviewPageData) cells.Signal<bool> { data.browseRequestedEvent.Clone() }).Disconnect(id)
+        cells.Read(self.cell, fn(data overviewPageData) cells.Signal<bool> { data.exclusionsRequestedEvent.Clone() }).Disconnect(id)
+        cells.Read(self.cell, fn(data overviewPageData) cells.Signal<bool> { data.changeDestinationEvent.Clone() }).Disconnect(id)
+        cells.Read(self.cell, fn(data overviewPageData) cells.Signal<sinty.LiveToast> { data.toastEvent.Clone() }).Disconnect(id)
+    }
+
+    fn DestinationIcon(self) String {
+        const subject = self.App().Settings().GetString("destination-kind")
+        if subject == "folder" return "folder"
+        if subject == "network" return "folder-remote"
+        if subject == "cloud" return "folder-cloud"
+        if subject == "plugin" {
+            return "folder-cloud" if self.App().Settings().GetString("destination-plugin") == "cloud" else "application-x-addon"
+        }
+        return "drive-harddisk-usb"
+    }
+
+    fn RefreshSettings(self) void {
+        const kind = self.App().Settings().GetString("destination-kind")
+        self.DestRow().SetTitle(self.App().Settings().GetString("destination-name"))
+        self.DestRow().SetIconName(self.DestinationIcon())
+        var where = self.App().Settings().GetString("destination-path")
+        if kind == "disk" {
+            where = tr("External disk, encrypted") if self.App().Settings().GetBoolean("destination-encrypted") else tr("External disk")
+        }
+        if kind == "cloud" {
+            where = tr("Online account")
+        }
+        if kind == "plugin" {
+            const cloud = self.App().Settings().GetString("destination-plugin") == "cloud"
+            const enc = self.App().Settings().GetBoolean("destination-encrypted")
+            where = (tr("Online account, encrypted") if enc else tr("Online account, not encrypted")) if cloud else (tr("Storage service, encrypted") if enc else tr("Storage service, not encrypted"))
+            const repo = self.App().Settings().GetString("destination-repository")
+            if repo != "" {
+                where += " · " + fill("Continues the backups of %s", repo)
+            }
+        }
+        self.DestRow().SetSubtitle(where)
+        const n = self.App().Settings().GetStrv("exclusions").Size()
+        self.ExclusionsRow().SetSubtitle(tr("Nothing is excluded") if n == 0 else fillCount("%d rule", "%d rules", n))
+        const keep = self.App().Settings().GetInt("keep-last")
+        self.ScheduleRow().SetTitle(OverviewPageFrequencyLabel(self.App().Settings().GetString("frequency")))
+        if self.App().Settings().GetString("retention") == "keep-last" {
+            self.ScheduleRow().SetSubtitle(fillCount("Keeps the latest backup", "Keeps the latest %d backups", keep))
+        } else {
+            self.ScheduleRow().SetSubtitle(tr("Keeps hourly backups for a day, daily for a month, weekly before that"))
+        }
+    }
+
+    fn FollowDaemon(self, running bool) void {
+        if !running {
+            if !self.DaemonWork().IsNone() {
+                values.Must(self.DaemonWork()).Unfollow()
+            }
+            return
+        }
+        if !self.DaemonWork().IsNone() {
+            values.Must(self.DaemonWork()).Follow(self.Ring().Widget)
+            return
+        }
+        if self.AskingPid() return
+        self.SetAskingPid(true)
+        const owner = self.Clone()
+        fibers.Start(fn() void capture($owner) {
+            const pid = daemonProcess()
+            owner.SetAskingPid(false)
+            const found = pid else { return }
+            owner.SetDaemonWork(.Some(sinty.BackgroundWorkForProcess(found)))
+            owner.RefreshState()
+        })
+    }
+
+    fn RefreshState(self) void {
+        const d = self.App().Daemon()
+        if d.IsNull() return
+        const stateValue = d.State()
+        const running = stateValue == "backing-up" || stateValue == "restoring" || stateValue == "verifying"
+        self.ErrorBanner().Root.SetVisible(stateValue == "error")
+        self.ErrorBanner().SetTitle(d.LastError())
+        self.WaitingBanner().Root.SetVisible(stateValue == "waiting" || stateValue == "paused")
+        if stateValue == "paused" {
+            self.WaitingBanner().SetTitle(fill("Battery below %d%%. Backups resume on power.", format.I32(self.App().Settings().GetInt("battery-threshold"))))
+        } else {
+            self.WaitingBanner().SetTitle(fill("Waiting for “%s”.", d.DestinationName()))
+        }
+        self.FollowDaemon(running)
+        self.Ring().SetFraction(d.Fraction() if running || stateValue == "paused" else 1.0)
+        self.Ring().Widget.RemoveCssClass("backups-ring-error")
+        self.Ring().Widget.RemoveCssClass("backups-ring-idle")
+        self.Ring().SetColor("#e01b24" if stateValue == "error" else sinty.CurrentAccentHex())
+        self.HeroIcon().SetFromIconName(self.DestinationIcon())
+        if stateValue == "backing-up" {
+            self.StateLabel().SetLabel(tr("Preparing Backup…") if d.Phase() == "preparing" || d.Phase() == "scanning" else fill("Backing Up… %d%%", format.I32(values.IntOfF64(numeric.Round(d.Fraction() * 100.0)))))
+        }
+        if stateValue == "restoring" {
+            self.StateLabel().SetLabel(tr("Restoring…"))
+        }
+        if stateValue == "verifying" {
+            self.StateLabel().SetLabel(fill("Verifying… %d%%", format.I32(values.IntOfF64(numeric.Round(d.Fraction() * 100.0)))))
+        }
+        if stateValue == "error" {
+            self.StateLabel().SetLabel(tr("Backup Failed"))
+            self.Ring().Widget.AddCssClass("backups-ring-error")
+        }
+        if stateValue == "waiting" {
+            self.StateLabel().SetLabel(tr("Waiting for the Destination"))
+            self.Ring().Widget.AddCssClass("backups-ring-idle")
+        }
+        if stateValue == "paused" {
+            self.StateLabel().SetLabel(tr("Paused, Battery Low"))
+            self.Ring().Widget.AddCssClass("backups-ring-idle")
+        }
+        if stateValue != "backing-up" && stateValue != "restoring" && stateValue != "verifying" && stateValue != "error" && stateValue != "waiting" && stateValue != "paused" {
+            self.StateLabel().SetLabel(tr("Backed Up") if d.LastBackup() > 0 else tr("Ready to Back Up"))
+            if d.LastBackup() == 0 {
+                self.Ring().Widget.AddCssClass("backups-ring-idle")
+            }
+        }
+        self.LastLabel().SetLabel(fill("Latest backup: %s", RelativeTime(d.LastBackup())))
+        var nextText = ""
+        if !running {
+            if d.NextBackup() > 0 {
+                nextText = fill("Next backup: %s", RelativeTime(d.NextBackup()))
+            } else {
+                if self.App().Settings().GetString("frequency") == "manual" {
+                    nextText = tr("Automatic backups are off")
+                }
+            }
+        }
+        self.NextLabel().SetLabel(nextText)
+        self.NextLabel().SetVisible(nextText != "")
+        var item = ""
+        if running && d.CurrentItem() != "" {
+            item = engine.RestorerFromTree(d.CurrentItem())
+        }
+        self.ItemLabel().SetLabel(item)
+        self.ItemLabel().SetVisible(item != "")
+        self.VerifyButton().SetSensitive(!running)
+    }
+
+    fn ReloadSources(self) void {
+        if self.App().Daemon().IsNull() return
+        const providers = self.App().Daemon().ListProviders() else { return }
+        for r in self.SourceRows().Items() {
+            self.Contents().RemoveRow(r)
+        }
+        self.SourceRows().Clear()
+        self.Contents().RemoveRow(self.ExclusionsRow().AsWidget())
+        const enabled = self.App().Settings().GetStrv("providers")
+        for p in providers.Items() {
+            const id = GetStr(p, "id", "")
+            const available = GetBool(p, "available", false)
+            if !available && !GetBool(p, "plugin", false) continue
+            const subtitle = GetStr(p, "description", "") if available else GetStr(p, "reason", tr("Not available on this system"))
+            const row = sinty.NewSwitchRow(GetStr(p, "title", ""), subtitle, available && (id == "userdata" || enabled.Contains(id)))
+            row.Action.SetIconName(GetStr(p, "icon", ""))
+            row.Action.Row.SetSensitive(available)
+            if id == "userdata" {
+                row.Switch.SetSensitive(false)
+            } else {
+                const owner = self.Clone()
+                const id2 = strings.Copy(id)
+                row.OnActiveChanged(fn() void capture($owner, $id2, row) {
+                    var list = cells.Texts()
+                    for e in owner.App().Settings().GetStrv("providers").Items() {
+                        if !strings.Equal(e, id2) {
+                            list.Add(strings.Copy(e))
+                        }
+                    }
+                    if row.Switch.GetActive() {
+                        list.Add(strings.Copy(id2))
+                    }
+                    discard owner.App().Settings().SetStrv("providers", list)
+                })
+            }
+            self.Contents().AddRow(row.AsWidget())
+            self.SourceRows().Add(row.AsWidget())
+        }
+        self.Contents().AddRow(self.ExclusionsRow().AsWidget())
+    }
+
+    fn Reload(self) void {
+        self.RefreshSettings()
+        self.RefreshState()
+        if self.SourceRows().Size() == 0 {
+            const owner = self.Clone()
+            fibers.Start(fn() void capture($owner) {
+                owner.ReloadSources()
+            })
+        }
+        if self.App().Daemon().IsNull() || self.Reloading() return
+        self.SetReloading(true)
+        match self.ShowStatus() {
+            Ok: {}
+            Err(fault): self.UsageLabel().SetLabel(ErrorText(fault))
+        }
+        self.SetReloading(false)
+    }
+
+    fn ShowStatus(self) Result<void, values.Fault> {
+        const status = self.App().Daemon().GetStatus() else fault { return .Err(fault) }
+        if GetBool(status, "available", false) {
+            const used = GetU64(status, "used")
+            const free = GetU64(status, "free")
+            const cap = GetU64(status, "capacity")
+            self.UsageBar().SetValue(values.RealOfU64(values.SubU64(cap, free)) / values.RealOfU64(cap) if cap > 0 else 0.0)
+            if GetStr(status, "store", "") == "remote" {
+                self.UsageLabel().SetLabel(i18n.Fill2(tr("Backups use %s, %s free in the account"), gio.FormatSize(used), gio.FormatSize(free)) if cap > 0 else fill("Backups use %s", gio.FormatSize(used)))
+            } else {
+                self.UsageLabel().SetLabel(i18n.Fill2(tr("Backups use %s, %s free"), gio.FormatSize(used), gio.FormatSize(free)))
+            }
+            const count = values.IntOfI64(GetInt(status, "snapshots", 0))
+            self.BrowseRow().SetSubtitle(tr("No backups yet") if count == 0 else fillCount("%d backup", "%d backups", count))
+            if count > 0 {
+                const snaps = self.App().Daemon().ListSnapshots() else fault { return .Err(fault) }
+                self.SetLastWarnings(GetStrv(snaps.At(snaps.Size() - 1), "warnings") if snaps.Size() > 0 else cells.Texts())
+                const w = self.LastWarnings().Size()
+                self.WarningsBanner().SetTitle(fillCount("The latest backup finished with %d warning", "The latest backup finished with %d warnings", w))
+                self.WarningsBanner().Root.SetVisible(w > 0 && self.App().Daemon().State() != "error")
+                if snaps.Size() > 0 {
+                    self.BrowseRow().SetSubtitle(i18n.Fill2(i18n.TrNIn("singularity-backups", "%d backup, the oldest from %s", "%d backups, the oldest from %s", count), format.I32(count), values.Down(RelativeTime(GetInt(snaps.At(0), "created", 0)))))
+                }
+            }
+        } else {
+            self.UsageBar().SetValue(0.0)
+            self.UsageLabel().SetLabel(GetStr(status, "unavailable-reason", tr("The destination is not available")))
+            self.BrowseRow().SetSubtitle(tr("Connect the destination to browse your backups"))
+        }
+        .Ok
+    }
+
+    fn ShowWarnings(self) void {
+        const dialog = NewMessage(self.App(), tr("Warnings of the Latest Backup"), "dev.sinty.backups", tr("Skipped items. Everything else is backed up."))
+        const list = sit.NewBox(sit.Orientation.Vertical, 6)
+        var shown = 0
+        for w in self.LastWarnings().Items() {
+            const before = shown
+            shown += 1
+            if before >= 12 break
+            const label = sit.NewLabel(w)
+            label.SetXalign(0)
+            label.SetWrap(true)
+            label.SetMaxWidthChars(44)
+            label.AddCssClass("caption")
+            list.Append(label)
+        }
+        if self.LastWarnings().Size() > 12 {
+            const more = sit.NewLabel(fillCount("And %d more", "And %d more", self.LastWarnings().Size() - 12))
+            more.SetXalign(0)
+            more.AddCssClass("dim-label")
+            list.Append(more)
+        }
+        dialog.CustomArea().Append(list)
+        dialog.Present()
+    }
+
+    fn Verify(self) void {
+        if self.App().Daemon().IsNull() return
+        self.VerifyButton().SetSensitive(false)
+        match self.App().Daemon().Verify("") {
+            Ok(r): {
+                if GetBool(r, "ok", false) {
+                    const n = GetU64(r, "checked")
+                    self.EmitToast(sinty.NewLiveToast(i18n.Fill1(i18n.TrNIn("singularity-backups", "The latest backup is intact: %s file checked", "The latest backup is intact: %s files checked", values.IntOfU64(n)), format.U64(n))))
+                } else {
+                    const bad = GetStrv(r, "damaged").Size() + GetStrv(r, "missing").Size()
+                    self.ErrorBanner().SetTitle(fillCount("%d file in the latest backup is damaged. Back up now to replace it.", "%d files in the latest backup are damaged. Back up now to replace them.", bad))
+                    self.ErrorBanner().Root.SetVisible(true)
+                }
+            }
+            Err(fault): self.EmitToast(sinty.NewLiveToast(ErrorText(fault)))
+        }
+        self.VerifyButton().SetSensitive(true)
+    }
+}
+
+fn sharedWork(work Option<sinty.BackgroundWork>) Option<sinty.BackgroundWork> {
+    match work {
+        Some(held): .Some(held.Share())
+        None: .None
+    }
+}
+
+fn NoOverviewPage() OverviewPage { OverviewPage { native = .None cell = cells.NullCell<overviewPageData>() } }
+
+fn overviewPageFields() overviewPageData {
+
+    overviewPageData {
+        ring = sinty.CircularProgress { Widget = sit.NoWidget() }
+        heroIcon = .None
+        stateLabel = .None
+        lastLabel = .None
+        nextLabel = .None
+        itemLabel = .None
+        errorBanner = .None
+        waitingBanner = .None
+        warningsBanner = .None
+        lastWarnings = cells.Texts()
+        destRow = .None
+        usageLabel = .None
+        usageBar = .None
+        browseRow = .None
+        verifyRow = .None
+        verifyButton = .None
+        contents = .None
+        sourceRows = cells.NewList<sit.WidgetRef>(fn(value sit.WidgetRef) sit.WidgetRef { value }, fn(left sit.WidgetRef, right sit.WidgetRef) bool { false })
+        exclusionsRow = .None
+        scheduleRow = .None
+        clockTick = 0
+        reloading = false
+        daemonWork = .None
+        askingPid = false
+        app = NoBackupsApp()
+        browseRequestedEvent = cells.NewSignal<bool>()
+        exclusionsRequestedEvent = cells.NewSignal<bool>()
+        changeDestinationEvent = cells.NewSignal<bool>()
+        toastEvent = cells.NewSignal<sinty.LiveToast>()
+    }
+}
+
+fn freshOverviewPage() OverviewPage {
+    const base = sit.NewBox(sit.Orientation.Horizontal, 0)
+    OverviewPage { native = .Some(base) cell = cells.NewCell(overviewPageFields()) }
+}
+
+fn NewOverviewPage(app BackupsApp) OverviewPage {
+    const made = freshOverviewPage()
+    made.SetApp(app.Clone())
+    made.base().SetOrientation(sit.Orientation.Vertical)
+    made.base().SetSpacing(0)
+    made.base().AddCssClass("backups-page")
+    const scroll = sit.NewScrolledWindow()
+    const policy = scroll.GetPolicy()
+    scroll.SetPolicy(sit.PolicyType.Never, policy.VscrollbarPolicy)
+    scroll.SetVexpand(true)
+    const content = sit.NewBox(sit.Orientation.Vertical, 24)
+    content.SetMarginTop(24)
+    content.SetMarginBottom(32)
+    content.SetMarginStart(24)
+    content.SetMarginEnd(24)
+    const hero = sit.NewBox(sit.Orientation.Horizontal, 24)
+    hero.AddCssClass("backups-hero")
+    const dial = sit.NewOverlay()
+    made.SetRing(sinty.NewCircularProgress(120))
+    made.Ring().SetFraction(1.0)
+    made.Ring().SetLabel("")
+    dial.SetChild(made.Ring().Widget)
+    made.SetHeroIcon(sit.NewImageFromIconName("dev.sinty.backups"))
+    made.HeroIcon().SetPixelSize(64)
+    made.HeroIcon().SetHalign(sit.Align.Center)
+    made.HeroIcon().SetValign(sit.Align.Center)
+    dial.AddOverlay(made.HeroIcon())
+    dial.SetValign(sit.Align.Center)
+    hero.Append(dial)
+    const text = sit.NewBox(sit.Orientation.Vertical, 4)
+    text.SetValign(sit.Align.Center)
+    text.SetHexpand(true)
+    made.SetStateLabel(sit.NewLabel(""))
+    made.StateLabel().AddCssClass("title-1")
+    made.StateLabel().SetXalign(0)
+    made.StateLabel().SetWrap(true)
+    text.Append(made.StateLabel())
+    made.SetLastLabel(sit.NewLabel(""))
+    made.LastLabel().SetXalign(0)
+    made.LastLabel().SetWrap(true)
+    text.Append(made.LastLabel())
+    made.SetNextLabel(sit.NewLabel(""))
+    made.NextLabel().SetXalign(0)
+    made.NextLabel().AddCssClass("dim-label")
+    made.NextLabel().SetWrap(true)
+    text.Append(made.NextLabel())
+    made.SetItemLabel(sit.NewLabel(""))
+    made.ItemLabel().SetXalign(0)
+    made.ItemLabel().AddCssClass("dim-label")
+    made.ItemLabel().AddCssClass("caption")
+    made.ItemLabel().SetEllipsize(sit.EllipsizeMode.Middle)
+    made.ItemLabel().SetMaxWidthChars(48)
+    text.Append(made.ItemLabel())
+    hero.Append(text)
+    content.Append(hero)
+    made.SetErrorBanner(sinty.NewBanner("", sinty.BannerStyle.Error))
+    made.ErrorBanner().SetButtonLabel(tr("Try Again"))
+    const app2 = app.Clone()
+    made.ErrorBanner().OnButtonClicked(fn() void capture($app2) {
+        app2.Native().ActivateAction("back-up-now", .None)
+    })
+    made.ErrorBanner().Root.SetVisible(false)
+    content.Append(made.ErrorBanner().AsWidget())
+    made.SetWaitingBanner(sinty.NewBanner("", sinty.BannerStyle.Info))
+    made.WaitingBanner().Root.SetVisible(false)
+    content.Append(made.WaitingBanner().AsWidget())
+    made.SetWarningsBanner(sinty.NewBanner("", sinty.BannerStyle.Warning))
+    made.WarningsBanner().SetButtonLabel(tr("Details"))
+    const owner2 = made.Clone()
+    made.WarningsBanner().OnButtonClicked(fn() void capture($owner2) {
+        owner2.ShowWarnings()
+    })
+    made.WarningsBanner().Root.SetVisible(false)
+    content.Append(made.WarningsBanner().AsWidget())
+    const dest = sinty.NewPreferencesGroup(tr("Destination"))
+    const row = sinty.NewActionRow("", "")
+    row.SetIconName("drive-harddisk-usb")
+    made.SetDestRow(row)
+    const change = sit.NewButtonWithLabel(tr("Change…"))
+    change.SetValign(sit.Align.Center)
+    const owner3 = made.Clone()
+    discard change.OnClicked(fn() void capture($owner3) {
+        owner3.EmitChangeDestination()
+    })
+    made.DestRow().AddSuffix(change)
+    dest.AddRow(made.DestRow().AsWidget())
+    const usage = sit.NewListBoxRow()
+    usage.SetActivatable(false)
+    usage.SetSelectable(false)
+    const usageBox = sit.NewBox(sit.Orientation.Vertical, 8)
+    usageBox.AddCssClass("backups-usage")
+    made.SetUsageBar(sit.NewLevelBar())
+    made.UsageBar().SetMinValue(0.0)
+    made.UsageBar().SetMaxValue(1.0)
+    made.UsageBar().AddCssClass("disk-usage-bar")
+    made.SetUsageLabel(sit.NewLabel(""))
+    made.UsageLabel().SetXalign(0)
+    made.UsageLabel().AddCssClass("dim-label")
+    made.UsageLabel().SetWrap(true)
+    usageBox.Append(made.UsageBar())
+    usageBox.Append(made.UsageLabel())
+    usage.SetChild(usageBox)
+    dest.AddRow(usage)
+    content.Append(dest.AsWidget())
+    const history = sinty.NewPreferencesGroup(tr("Backups"))
+    const row2 = sinty.NewActionRow(tr("Browse Backups"), "")
+    row2.SetIconName("document-open-recent-symbolic")
+    made.SetBrowseRow(row2)
+    made.BrowseRow().AddSuffix(sit.NewImageFromIconName("go-next-symbolic"))
+    made.BrowseRow().Row.SetActivatable(true)
+    const owner4 = made.Clone()
+    made.BrowseRow().OnActivated(fn() void capture($owner4) {
+        owner4.EmitBrowseRequested()
+    })
+    history.AddRow(made.BrowseRow().AsWidget())
+    const row3 = sinty.NewActionRow(tr("Verify Backups"), tr("Read every file of the latest backup and compare it with its checksum"))
+    row3.SetIconName("emblem-ok-symbolic")
+    made.SetVerifyRow(row3)
+    made.SetVerifyButton(sit.NewButtonWithLabel(tr("Verify")))
+    made.VerifyButton().SetValign(sit.Align.Center)
+    const owner6 = made.Clone()
+    discard made.VerifyButton().OnClicked(fn() void capture($owner6) {
+        const owner5 = owner6.Clone()
+        fibers.Start(fn() void capture($owner5) {
+            owner5.Verify()
+        })
+    })
+    made.VerifyRow().AddSuffix(made.VerifyButton())
+    history.AddRow(made.VerifyRow().AsWidget())
+    content.Append(history.AsWidget())
+    made.SetContents(sinty.NewPreferencesGroup(tr("What to Back Up")))
+    made.SetExclusionsRow(sinty.NewActionRow(tr("Excluded Items"), ""))
+    made.ExclusionsRow().AddSuffix(sit.NewImageFromIconName("go-next-symbolic"))
+    made.ExclusionsRow().Row.SetActivatable(true)
+    const owner7 = made.Clone()
+    made.ExclusionsRow().OnActivated(fn() void capture($owner7) {
+        owner7.EmitExclusionsRequested()
+    })
+    made.Contents().AddRow(made.ExclusionsRow().AsWidget())
+    content.Append(made.Contents().AsWidget())
+    const schedule = sinty.NewPreferencesGroup(tr("Schedule"))
+    const row4 = sinty.NewActionRow("", "")
+    row4.SetIconName("alarm-symbolic")
+    made.SetScheduleRow(row4)
+    const settingsButton = sit.NewButtonWithLabel(tr("Open Settings"))
+    settingsButton.SetValign(sit.Align.Center)
+    const app3 = app.Clone()
+    discard settingsButton.OnClicked(fn() void capture($app3) {
+        app3.OpenSettings()
+    })
+    made.ScheduleRow().AddSuffix(settingsButton)
+    schedule.AddRow(made.ScheduleRow().AsWidget())
+    content.Append(schedule.AsWidget())
+    scroll.SetChild(sinty.NewClamp(content, 680))
+    made.base().Append(scroll)
+    const owner9 = made.Clone()
+    discard made.App().Settings().OnChanged("", fn(key String) void capture($owner9) {
+        owner9.RefreshSettings()
+    })
+    const owner11 = made.Clone()
+    discard made.base().OnMap(fn() void capture($owner11) {
+        if owner11.ClockTick() == 0 {
+            const owner10 = owner11.Clone()
+            owner11.SetClockTick(sit.AddTimeoutSeconds(0, 30, fn() bool capture($owner10) {
+                owner10.RefreshState()
+                return true
+            }))
+        }
+    })
+    const owner12 = made.Clone()
+    discard made.base().OnUnmap(fn() void capture($owner12) {
+        if owner12.ClockTick() != 0 {
+            discard sit.RemoveSource(owner12.ClockTick())
+        }
+        owner12.SetClockTick(0)
+    })
+    made
+}
+
+fn OverviewPageFrequencyLabel(f String) String {
+    if f == "daily" return tr("Every day")
+    if f == "weekly" return tr("Every week")
+    if f == "manual" return tr("Only when you ask")
+    return tr("Every hour")
+}
+
+/// Finds the process of the backup service.
+fn daemonProcess() Option<i32> {
+    const link = appcore.SessionLink() else { return .None }
+    const bus = "org.freedesktop.DBus"
+    const asked = link.Call(
+        bus,
+        "/org/freedesktop/DBus",
+        bus,
+        "GetConnectionUnixProcessID",
+        appcore.VariantTuple(appcore.VariantsOf([appcore.VariantString(DaemonName())])),
+        "(u)",
+        -1
+    )
+    const reply = asked else { return .None }
+    .Some(values.IntOfU32(reply.GetChildValue(0).GetUint32()))
+}
+
+/// A dialog that only tells something, over the window of the application.
+fn NewMessage(app BackupsApp, title String, iconName String, description String) sinty.ConfirmDialog {
+    const dialog = sinty.NewApplicationConfirmDialog(
+        app.Native(),
+        title,
+        iconName,
+        description,
+        i18n.TrIn("libsingularity", "OK"),
+        sinty.ConfirmActionStyle.Suggested
+    )
+    dialog.SetHasCancel(false)
+    OverWindow(app, dialog)
+    dialog
+}
+
+/// Puts a dialog over the window and keeps the window waiting.
+fn OverWindow(app BackupsApp, dialog sinty.ConfirmDialog) void {
+    match app.Window().NativeWindow() {
+        Some(parent): dialog.Dialog.Window.SetTransientFor(parent)
+        None: {}
+    }
+    dialog.Dialog.Window.SetModal(true)
+}

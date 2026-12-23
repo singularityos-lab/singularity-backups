@@ -9,9 +9,9 @@ Backups Scheduler for the [Singularity Desktop Environment](https://github.com/s
 ## Requirements
 
 - [Meson](https://mesonbuild.com/) ≥ 1.0
-- [Vala](https://vala.dev/) compiler
-- libgee-0.8, json-glib-1.0, libsecret-1, GTK4, libpeas-2
-- [libsingularity](https://github.com/singularityos-lab/libsingularity)
+- Foundation SDK
+- libsodium
+- [sit](https://github.com/singularityos-lab/sit) and [libsinty](https://github.com/singularityos-lab/libsinty)
 
 ## Build & Install
 

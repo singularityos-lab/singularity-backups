@@ -1,0 +1,370 @@
+package main
+
+import backups.engine as engine
+import sinty
+import sinty.appcore
+import sinty.cells
+import sinty.fibers
+import sinty.i18n
+import sinty.platform
+import sinty.values
+import std.format
+import std.text as strings
+
+fn tr(message String) String { i18n.TrIn("singularity-backups", message) }
+
+fn fill(message String, value String) String { i18n.Fill1(tr(message), value) }
+
+/// Fills the plural form for a number with that number.
+fn fillCount(one String, many String, count i32) String {
+    i18n.Fill1(i18n.TrNIn("singularity-backups", one, many, count), format.I32(count))
+}
+
+fn DaemonName() String { "dev.sinty.backups.Daemon" }
+
+fn DaemonPath() String { "/dev/sinty/backups/Daemon" }
+
+fn daemonInterface() String { "dev.sinty.backups.Daemon1" }
+
+/// The wait of a call that ends when its work does, such as a restore.
+fn unlimited() i32 { 2147483647 }
+
+struct daemonData {
+    proxy sinty.BusProxy
+    link appcore.BusLink
+    changed cells.Signal0
+}
+
+/// The backup service, with its properties as last announced.
+struct DaemonProxy implements cells.Handle<DaemonProxy> {
+    cell cells.Cell<daemonData>
+
+    fn Clone(self) DaemonProxy { DaemonProxy { cell = self.cell.Clone() } }
+
+    fn Same(self, other DaemonProxy) bool { self.cell.Same(other.cell) }
+
+    fn IsNull(self) bool { self.cell.IsNull() }
+
+    fn proxy(self) sinty.BusProxy { cells.Read(self.cell, fn(data daemonData) sinty.BusProxy { data.proxy }) }
+
+    fn link(self) appcore.BusLink { cells.Read(self.cell, fn(data daemonData) appcore.BusLink { data.link.Clone() }) }
+
+    fn cached(self, name String, kind String) appcore.Variant {
+        if self.IsNull() return appcore.NoVariant()
+        const found = self.proxy().GetCachedProperty(name) else { return appcore.NoVariant() }
+        const value = appcore.VariantFromSinty(found)
+        if !value.IsOfType(kind) return appcore.NoVariant()
+        value
+    }
+
+    fn textOf(self, name String) String {
+        const value = self.cached(name, "s")
+        if value.IsNull() return ""
+        value.GetString()
+    }
+
+    fn momentOf(self, name String) i64 {
+        const value = self.cached(name, "x")
+        if value.IsNull() return 0
+        value.GetInt64()
+    }
+
+    fn State(self) String { self.textOf("State") }
+
+    fn Fraction(self) f64 {
+        const value = self.cached("Fraction", "d")
+        if value.IsNull() return 0.0
+        value.GetDouble()
+    }
+
+    fn Phase(self) String { self.textOf("Phase") }
+
+    fn CurrentItem(self) String { self.textOf("CurrentItem") }
+
+    fn LastBackup(self) i64 { self.momentOf("LastBackup") }
+
+    fn NextBackup(self) i64 { self.momentOf("NextBackup") }
+
+    fn LastError(self) String { self.textOf("LastError") }
+
+    fn Configured(self) bool {
+        const value = self.cached("Configured", "b")
+        !value.IsNull() && value.GetBoolean()
+    }
+
+    fn DestinationName(self) String { self.textOf("DestinationName") }
+
+    fn changes(self) cells.Signal0 { cells.Read(self.cell, fn(data daemonData) cells.Signal0 { data.changed.Clone() }) }
+
+    fn OnPropertiesChanged(self, $handler fn() void) u64 { self.changes().Connect($handler) }
+
+    fn ForgetPropertiesChanged(self, id u64) void { self.changes().Disconnect(id) }
+
+    /// Calls the handler for each signal with this name.
+    fn onSignal(self, name String, $handler fn() void) void {
+        const wanted = strings.Copy(name)
+        discard self.proxy().OnSignal(
+            fn(signal sinty.BusProxySignal) void capture($wanted, $handler) {
+                if signal.Name == wanted { handler() }
+            }
+        )
+    }
+
+    fn OnSnapshotsChanged(self, $handler fn() void) void { self.onSignal("SnapshotsChanged", $handler) }
+
+    fn OnFailed(self, $handler fn() void) void { self.onSignal("Failed", $handler) }
+
+    fn call(self, method String, arguments cells.List<appcore.Variant>, reply String, wait i32) Result<appcore.Variant, values.Fault> {
+        const given = if arguments.IsEmpty() { appcore.NoVariant() } else { appcore.VariantTuple(arguments) }
+        self.link().Call(DaemonName(), DaemonPath(), daemonInterface(), method, given, reply, wait)
+    }
+
+    fn order(self, method String) Result<bool, values.Fault> {
+        const done = self.call(method, appcore.NewVariants(), "", -1) else fault { return .Err(fault) }
+        discard done
+        .Ok(true)
+    }
+
+    fn table(self, method String, arguments cells.List<appcore.Variant>, wait i32) Result<cells.Map<String, appcore.Variant>, values.Fault> {
+        const reply = self.call(method, arguments, "(a{sv})", wait) else fault { return .Err(fault) }
+        .Ok(tableOf(reply.GetChildValue(0)))
+    }
+
+    fn tables(self, method String, arguments cells.List<appcore.Variant>, wait i32) Result<cells.List<cells.Map<String, appcore.Variant>>, values.Fault> {
+        const reply = self.call(method, arguments, "(aa{sv})", wait) else fault { return .Err(fault) }
+        const found = newTables()
+        const list = reply.GetChildValue(0)
+        for at in range(0, list.NChildren(), 1) { found.Add(tableOf(list.GetChildValue(at))) }
+        .Ok(found)
+    }
+
+    fn texts(self, method String, arguments cells.List<appcore.Variant>) Result<cells.List<String>, values.Fault> {
+        const reply = self.call(method, arguments, "(as)", unlimited()) else fault { return .Err(fault) }
+        .Ok(reply.GetChildValue(0).GetStrv())
+    }
+
+    fn BackUpNow(self) Result<bool, values.Fault> { self.order("BackUpNow") }
+
+    fn Cancel(self) Result<bool, values.Fault> { self.order("Cancel") }
+
+    fn GetStatus(self) Result<cells.Map<String, appcore.Variant>, values.Fault> { self.table("GetStatus", appcore.NewVariants(), unlimited()) }
+
+    fn ListSnapshots(self) Result<cells.List<cells.Map<String, appcore.Variant>>, values.Fault> { self.tables("ListSnapshots", appcore.NewVariants(), unlimited()) }
+
+    fn ListDirectory(self, snapshot String, path String) Result<cells.List<cells.Map<String, appcore.Variant>>, values.Fault> {
+        self.tables("ListDirectory", textArguments([strings.Copy(snapshot), strings.Copy(path)]), unlimited())
+    }
+
+    fn GetFile(self, snapshot String, path String) Result<String, values.Fault> {
+        const reply = self.call("GetFile", textArguments([strings.Copy(snapshot), strings.Copy(path)]), "(s)", unlimited()) else fault {
+            return .Err(fault)
+        }
+        .Ok(reply.GetChildValue(0).GetString())
+    }
+
+    fn Versions(self, path String) Result<cells.List<cells.Map<String, appcore.Variant>>, values.Fault> {
+        self.tables("Versions", textArguments([strings.Copy(path)]), unlimited())
+    }
+
+    fn CheckRestore(self, snapshot String, paths cells.List<String>, target String) Result<cells.List<String>, values.Fault> {
+        self.texts(
+            "CheckRestore",
+            appcore.VariantsOf([appcore.VariantString(snapshot), appcore.VariantStrv(paths), appcore.VariantString(target)])
+        )
+    }
+
+    fn Restore(self, snapshot String, paths cells.List<String>, target String, policy String) Result<cells.List<String>, values.Fault> {
+        self.texts(
+            "Restore",
+            appcore.VariantsOf(
+                [
+                    appcore.VariantString(snapshot),
+                    appcore.VariantStrv(paths),
+                    appcore.VariantString(target),
+                    appcore.VariantString(policy)
+                ]
+            )
+        )
+    }
+
+    fn RestoreAll(self, snapshot String, providers cells.List<String>) Result<bool, values.Fault> {
+        const arguments = appcore.VariantsOf([appcore.VariantString(snapshot), appcore.VariantStrv(providers)])
+        const done = self.call("RestoreAll", arguments, "", unlimited()) else fault { return .Err(fault) }
+        discard done
+        .Ok(true)
+    }
+
+    fn Verify(self, snapshot String) Result<cells.Map<String, appcore.Variant>, values.Fault> { self.table("Verify", textArguments([strings.Copy(snapshot)]), unlimited()) }
+
+    fn DeleteSnapshot(self, snapshot String) Result<bool, values.Fault> {
+        const done = self.call("DeleteSnapshot", textArguments([strings.Copy(snapshot)]), "", unlimited()) else fault { return .Err(fault) }
+        discard done
+        .Ok(true)
+    }
+
+    fn ListProviders(self) Result<cells.List<cells.Map<String, appcore.Variant>>, values.Fault> { self.tables("ListProviders", appcore.NewVariants(), unlimited()) }
+
+    fn ListRemoteDestinations(self) Result<cells.List<cells.Map<String, appcore.Variant>>, values.Fault> {
+        self.tables("ListRemoteDestinations", appcore.NewVariants(), unlimited())
+    }
+
+    fn InspectRemote(self, plugin String, target String) Result<cells.Map<String, appcore.Variant>, values.Fault> {
+        self.table("InspectRemote", textArguments([strings.Copy(plugin), strings.Copy(target)]), unlimited())
+    }
+
+    fn Estimate(self) Result<cells.Map<String, appcore.Variant>, values.Fault> { self.table("Estimate", appcore.NewVariants(), unlimited()) }
+
+    fn SetRemoteDestination(self, plugin String, target String, name String, repository String, passphrase String) Result<cells.Map<String, appcore.Variant>, values.Fault> {
+        self.table(
+            "SetRemoteDestination",
+            textArguments(
+                [strings.Copy(plugin), strings.Copy(target), strings.Copy(name), strings.Copy(repository), strings.Copy(passphrase)]
+            ),
+            unlimited()
+        )
+    }
+
+    fn ListDestinations(self) Result<cells.List<cells.Map<String, appcore.Variant>>, values.Fault> { self.tables("ListDestinations", appcore.NewVariants(), unlimited()) }
+
+    fn SetDestination(self, kind String, target String, name String, encrypted bool) Result<cells.Map<String, appcore.Variant>, values.Fault> {
+        const arguments = textArguments([strings.Copy(kind), strings.Copy(target), strings.Copy(name)])
+        arguments.Add(appcore.VariantBoolean(encrypted))
+        self.table("SetDestination", arguments, unlimited())
+    }
+
+    fn PrepareDisk(self, objectPath String, label String, passphrase String) Result<String, values.Fault> {
+        const arguments = textArguments([strings.Copy(objectPath), strings.Copy(label), strings.Copy(passphrase)])
+        const reply = self.call("PrepareDisk", arguments, "(s)", unlimited()) else fault { return .Err(fault) }
+        .Ok(reply.GetChildValue(0).GetString())
+    }
+
+    fn RememberPassphrase(self, uuid String, passphrase String) Result<bool, values.Fault> {
+        const arguments = textArguments([strings.Copy(uuid), strings.Copy(passphrase)])
+        const reply = self.call("RememberPassphrase", arguments, "(b)", unlimited()) else fault { return .Err(fault) }
+        .Ok(reply.GetChildValue(0).GetBoolean())
+    }
+}
+
+fn NoDaemonProxy() DaemonProxy { DaemonProxy { cell = cells.NullCell<daemonData>() } }
+
+/// Reaches the backup service, which starts when it does not run.
+fn OpenDaemonProxy() Result<DaemonProxy, values.Fault> {
+    const link = appcore.SessionLink() else fault { return .Err(fault) }
+    const opened = fibers.Await<Result<sinty.BusProxy, String>>(
+        fn(given fibers.Answer<Result<sinty.BusProxy, String>>) void {
+            const back = given.Clone()
+            sinty.NewBusProxyForBus(
+                false,
+                sinty.BusProxyFlagsNone(),
+                DaemonName(),
+                DaemonPath(),
+                daemonInterface(),
+                fn(made Result<sinty.BusProxy, String>) void capture($back) {
+                    match made {
+                        Ok(proxy): back.Give(.Ok(proxy))
+                        Err(problem): back.Give(.Err(strings.Copy(problem)))
+                    }
+                }
+            )
+        }
+    )
+    const proxy = opened else problem { return .Err(values.NewFault("GLib.IOError.FAILED", problem)) }
+    const changed = cells.NewSignal0()
+    const told = changed.Clone()
+    discard proxy.OnPropertiesChanged(fn(change sinty.BusProxyPropertiesChange) void capture($told) { told.Emit() })
+    .Ok(DaemonProxy { cell = cells.NewCell<daemonData>(daemonData { proxy = proxy link = link changed = changed }) })
+}
+
+fn textArguments(given [String]) cells.List<appcore.Variant> {
+    const made = appcore.NewVariants()
+    for value in given { made.Add(appcore.VariantString(value)) }
+    made
+}
+
+fn newTable() cells.Map<String, appcore.Variant> { cells.TextMap<appcore.Variant>(fn(value appcore.Variant) appcore.Variant { value.Clone() }) }
+
+fn newTables() cells.List<cells.Map<String, appcore.Variant>> {
+    cells.NewList<cells.Map<String, appcore.Variant>>(fn(value cells.Map<String, appcore.Variant>) cells.Map<String, appcore.Variant> { value.Clone() }, fn(left cells.Map<String, appcore.Variant>, right cells.Map<String, appcore.Variant>) bool { left.Same(right) })
+}
+
+fn tableOf(value appcore.Variant) cells.Map<String, appcore.Variant> {
+    const made = newTable()
+    for at in range(0, value.NChildren(), 1) {
+        const entry = value.GetChildValue(at)
+        made.Set(entry.GetChildValue(0).GetString(), entry.GetChildValue(1).GetVariant())
+    }
+    made
+}
+
+/// The message of a problem, without the name the bus puts before it.
+fn ErrorText(fault values.Fault) String {
+    const message = strings.Copy(fault.Message)
+    const colon = cells.IndexOf(message, ": ", 0)
+    if strings.StartsWith(message, "GDBus.Error:") && colon > 0 return cells.Substring(message, colon + 2, -1)
+    message
+}
+
+/// The text of a string or of bytes that end with a zero; none for another kind.
+fn PlainText(value appcore.Variant) Option<String> {
+    if value.IsNull() return .None
+    if value.IsOfType("s") return .Some(value.GetString())
+    if value.IsOfType("ay") return .Some(engine.BytestringOf(value))
+    .None
+}
+
+fn GetStr(t cells.Map<String, appcore.Variant>, key String, fallback String) String { cells.Or(PlainText(valueIn(t, key)), fallback) }
+
+fn valueIn(t cells.Map<String, appcore.Variant>, key String) appcore.Variant { values.ValueOr<appcore.Variant>(t.Get(key), appcore.NoVariant()) }
+
+fn GetInt(t cells.Map<String, appcore.Variant>, key String, fallback i64) i64 {
+    const v = valueIn(t, key)
+    if v.IsNull() return fallback
+    if v.IsOfType("x") return v.GetInt64()
+    if v.IsOfType("i") return i64.From(v.GetInt32())
+    if v.IsOfType("u") return i64.From(v.GetUint32())
+    return fallback
+}
+
+fn GetU64(t cells.Map<String, appcore.Variant>, key String) u64 {
+    const v = valueIn(t, key)
+    if v.IsNull() return 0
+    if v.IsOfType("t") return v.GetUint64()
+    if v.IsOfType("x") return values.UlongOfI64(v.GetInt64())
+    return 0
+}
+
+fn GetBool(t cells.Map<String, appcore.Variant>, key String, fallback bool) bool {
+    const v = valueIn(t, key)
+    if v.IsNull() || !v.IsOfType("b") return fallback
+    return v.GetBoolean()
+}
+
+fn GetStrv(t cells.Map<String, appcore.Variant>, key String) cells.List<String> {
+    const v = valueIn(t, key)
+    if v.IsNull() || !v.IsOfType("as") return cells.Texts()
+    return v.GetStrv()
+}
+
+fn RelativeTime(whenValue i64) String {
+    if whenValue <= 0 return tr("Never")
+    const then = platform.DateTimeFromUnixLocal(whenValue)
+    const now = platform.DateTimeNowLocal()
+    const diff = now.ToUnix() - whenValue
+    const time = then.Format("%H:%M")
+    if diff >= 0 && diff < 60 return tr("Just now")
+    if diff >= 0 && diff < 3600 {
+        const m = values.IntOfI64(diff / 60)
+        return fillCount("%d minute ago", "%d minutes ago", m)
+    }
+    if diff < 0 && diff > -3600 {
+        const m = values.IntOfI64((-diff + 59) / 60)
+        return fillCount("In %d minute", "In %d minutes", m)
+    }
+    const dayDiff = now.GetDayOfYear() - then.GetDayOfYear() + (now.GetYear() - then.GetYear()) * 365
+    if dayDiff == 0 return fill("Today, %s", time)
+    if dayDiff == 1 return fill("Yesterday, %s", time)
+    if dayDiff == -1 return fill("Tomorrow, %s", time)
+    if dayDiff > 1 && dayDiff < 7 return then.Format("%A") + ", " + time
+    if now.GetYear() == then.GetYear() return cells.Strip(then.Format("%e %B")) + ", " + time
+    return cells.Strip(then.Format("%e %B %Y")) + ", " + time
+}

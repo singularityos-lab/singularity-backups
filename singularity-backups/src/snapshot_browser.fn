@@ -1,0 +1,601 @@
+package main
+
+import backups.engine as engine
+import sinty
+import sinty.cells
+import sinty.fibers
+import sinty.i18n
+import sinty.platform
+import sinty.values
+import sit
+import std.text as strings
+
+struct snapshotBrowserData {
+    store Option<sit.ListStore>
+    filtered Option<sit.FilterListModel>
+    selection Option<sit.MultiSelection>
+    list Option<sit.ListView>
+    body Option<sit.Stack>
+    empty Option<sinty.StatusPage>
+    titleLabel Option<sit.Label>
+    dateLabel Option<sit.Label>
+    upButton Option<sit.Button>
+    generation u32
+    allItems cells.List<EntryItem>
+    app BackupsApp
+    folder String
+    snapshot SnapshotItem
+    changesOnly bool
+    showHidden bool
+    latestSnapshot String
+    folderChangedEvent cells.Signal<String>
+    previewRequestedEvent cells.Signal<EntryItem>
+    selectionChangedEvent cells.Signal<bool>
+    noticeEvent cells.Signal<String>
+}
+
+struct SnapshotBrowser implements cells.Handle<SnapshotBrowser> {
+    native Option<sit.Box>
+    cell cells.Cell<snapshotBrowserData>
+
+    fn Clone(self) SnapshotBrowser { SnapshotBrowser { native = self.native cell = self.cell.Clone() } }
+
+    fn Same(self, other SnapshotBrowser) bool { self.cell.Same(other.cell) }
+
+    fn IsNull(self) bool { self.cell.IsNull() }
+
+    fn Id(self) u64 { self.cell.Id() }
+
+    fn base(self) sit.Box { values.Must(self.native) }
+
+    fn Store(self) sit.ListStore { cells.Read(self.cell, fn(data snapshotBrowserData) sit.ListStore { values.Must(data.store) }) }
+
+    fn SetStore(self, value sit.ListStore) void { self.cell.Edit(fn(&data snapshotBrowserData) void capture(value) { data.store = .Some(value) }) }
+
+    fn Filtered(self) sit.FilterListModel { cells.Read(self.cell, fn(data snapshotBrowserData) sit.FilterListModel { values.Must(data.filtered) }) }
+
+    fn SetFiltered(self, value sit.FilterListModel) void { self.cell.Edit(fn(&data snapshotBrowserData) void capture(value) { data.filtered = .Some(value) }) }
+
+    fn Selection(self) sit.MultiSelection { cells.Read(self.cell, fn(data snapshotBrowserData) sit.MultiSelection { values.Must(data.selection) }) }
+
+    fn SetSelection(self, value sit.MultiSelection) void { self.cell.Edit(fn(&data snapshotBrowserData) void capture(value) { data.selection = .Some(value) }) }
+
+    fn List(self) sit.ListView { cells.Read(self.cell, fn(data snapshotBrowserData) sit.ListView { values.Must(data.list) }) }
+
+    fn SetList(self, value sit.ListView) void { self.cell.Edit(fn(&data snapshotBrowserData) void capture(value) { data.list = .Some(value) }) }
+
+    fn Body(self) sit.Stack { cells.Read(self.cell, fn(data snapshotBrowserData) sit.Stack { values.Must(data.body) }) }
+
+    fn SetBody(self, value sit.Stack) void { self.cell.Edit(fn(&data snapshotBrowserData) void capture(value) { data.body = .Some(value) }) }
+
+    fn Empty(self) sinty.StatusPage { cells.Read(self.cell, fn(data snapshotBrowserData) sinty.StatusPage { values.Must(data.empty) }) }
+
+    fn SetEmpty(self, value sinty.StatusPage) void { self.cell.Edit(fn(&data snapshotBrowserData) void capture(value) { data.empty = .Some(value) }) }
+
+    fn TitleLabel(self) sit.Label { cells.Read(self.cell, fn(data snapshotBrowserData) sit.Label { values.Must(data.titleLabel) }) }
+
+    fn SetTitleLabel(self, value sit.Label) void { self.cell.Edit(fn(&data snapshotBrowserData) void capture(value) { data.titleLabel = .Some(value) }) }
+
+    fn DateLabel(self) sit.Label { cells.Read(self.cell, fn(data snapshotBrowserData) sit.Label { values.Must(data.dateLabel) }) }
+
+    fn SetDateLabel(self, value sit.Label) void { self.cell.Edit(fn(&data snapshotBrowserData) void capture(value) { data.dateLabel = .Some(value) }) }
+
+    fn UpButton(self) sit.Button { cells.Read(self.cell, fn(data snapshotBrowserData) sit.Button { values.Must(data.upButton) }) }
+
+    fn SetUpButton(self, value sit.Button) void { self.cell.Edit(fn(&data snapshotBrowserData) void capture(value) { data.upButton = .Some(value) }) }
+
+    fn Generation(self) u32 { cells.Read(self.cell, fn(data snapshotBrowserData) u32 { data.generation }) }
+
+    fn SetGeneration(self, value u32) void { self.cell.Edit(fn(&data snapshotBrowserData) void capture(value) { data.generation = value }) }
+
+    fn AllItems(self) cells.List<EntryItem> { cells.Read(self.cell, fn(data snapshotBrowserData) cells.List<EntryItem> { data.allItems.Clone() }) }
+
+    fn SetAllItems(self, value cells.List<EntryItem>) void { self.cell.Edit(fn(&data snapshotBrowserData) void capture(value) { data.allItems = value.Clone() }) }
+
+    fn App(self) BackupsApp { cells.Read(self.cell, fn(data snapshotBrowserData) BackupsApp { data.app.Clone() }) }
+
+    fn SetApp(self, value BackupsApp) void { self.cell.Edit(fn(&data snapshotBrowserData) void capture(value) { data.app = value.Clone() }) }
+
+    fn Folder(self) String { cells.Read(self.cell, fn(data snapshotBrowserData) String { strings.Copy(data.folder) }) }
+
+    fn SetFolder(self, value String) void { self.cell.Edit(fn(&data snapshotBrowserData) void capture(value) { data.folder = strings.Copy(value) }) }
+
+    fn Snapshot(self) SnapshotItem { cells.Read(self.cell, fn(data snapshotBrowserData) SnapshotItem { data.snapshot.Clone() }) }
+
+    fn SetSnapshot(self, value SnapshotItem) void { self.cell.Edit(fn(&data snapshotBrowserData) void capture(value) { data.snapshot = value.Clone() }) }
+
+    fn ChangesOnly(self) bool { cells.Read(self.cell, fn(data snapshotBrowserData) bool { data.changesOnly }) }
+
+    fn SetChangesOnly(self, value bool) void {
+        if self.ChangesOnly() == value return
+        self.cell.Edit(fn(&data snapshotBrowserData) void capture(value) { data.changesOnly = value })
+        self.EmitNotice("changes-only")
+    }
+
+    fn ShowHidden(self) bool { cells.Read(self.cell, fn(data snapshotBrowserData) bool { data.showHidden }) }
+
+    fn SetShowHidden(self, value bool) void { self.cell.Edit(fn(&data snapshotBrowserData) void capture(value) { data.showHidden = value }) }
+
+    fn LatestSnapshot(self) String { cells.Read(self.cell, fn(data snapshotBrowserData) String { strings.Copy(data.latestSnapshot) }) }
+
+    fn SetLatestSnapshot(self, value String) void { self.cell.Edit(fn(&data snapshotBrowserData) void capture(value) { data.latestSnapshot = strings.Copy(value) }) }
+
+    fn OnFolderChanged(self, $handler fn(String) void) u64 { cells.Read(self.cell, fn(data snapshotBrowserData) cells.Signal<String> { data.folderChangedEvent.Clone() }).Connect($handler) }
+
+    fn EmitFolderChanged(self, folder String) void { cells.Read(self.cell, fn(data snapshotBrowserData) cells.Signal<String> { data.folderChangedEvent.Clone() }).Emit(folder) }
+
+    fn ForgetFolderChanged(self, id u64) void { cells.Read(self.cell, fn(data snapshotBrowserData) cells.Signal<String> { data.folderChangedEvent.Clone() }).Disconnect(id) }
+
+    fn OnPreviewRequested(self, $handler fn(EntryItem) void) u64 { cells.Read(self.cell, fn(data snapshotBrowserData) cells.Signal<EntryItem> { data.previewRequestedEvent.Clone() }).Connect($handler) }
+
+    fn EmitPreviewRequested(self, item EntryItem) void { cells.Read(self.cell, fn(data snapshotBrowserData) cells.Signal<EntryItem> { data.previewRequestedEvent.Clone() }).Emit(item) }
+
+    fn ForgetPreviewRequested(self, id u64) void { cells.Read(self.cell, fn(data snapshotBrowserData) cells.Signal<EntryItem> { data.previewRequestedEvent.Clone() }).Disconnect(id) }
+
+    fn OnSelectionChanged(self, $handler fn() void) u64 { cells.Read(self.cell, fn(data snapshotBrowserData) cells.Signal<bool> { data.selectionChangedEvent.Clone() }).Connect(fn(_value bool) void capture($handler) { handler() }) }
+
+    fn EmitSelectionChanged(self) void { cells.Read(self.cell, fn(data snapshotBrowserData) cells.Signal<bool> { data.selectionChangedEvent.Clone() }).Emit(true) }
+
+    fn ForgetSelectionChanged(self, id u64) void { cells.Read(self.cell, fn(data snapshotBrowserData) cells.Signal<bool> { data.selectionChangedEvent.Clone() }).Disconnect(id) }
+
+    fn OnNotice(self, $handler fn(String) void) u64 { cells.Read(self.cell, fn(data snapshotBrowserData) cells.Signal<String> { data.noticeEvent.Clone() }).Connect($handler) }
+
+    fn EmitNotice(self, property String) void { cells.Read(self.cell, fn(data snapshotBrowserData) cells.Signal<String> { data.noticeEvent.Clone() }).Emit(property) }
+
+    fn ForgetNotice(self, id u64) void { cells.Read(self.cell, fn(data snapshotBrowserData) cells.Signal<String> { data.noticeEvent.Clone() }).Disconnect(id) }
+
+    /// Calls the handler each time this property is set.
+    fn OnNotify(self, name String, $handler fn() void) u64 {
+        const wanted = strings.Copy(name)
+        self.OnNotice(fn(property String) void capture($handler, $wanted) { if property == wanted { handler() } })
+    }
+
+    fn DisconnectHandler(self, id u64) void {
+        cells.Read(self.cell, fn(data snapshotBrowserData) cells.Signal<String> { data.folderChangedEvent.Clone() }).Disconnect(id)
+        cells.Read(self.cell, fn(data snapshotBrowserData) cells.Signal<EntryItem> { data.previewRequestedEvent.Clone() }).Disconnect(id)
+        cells.Read(self.cell, fn(data snapshotBrowserData) cells.Signal<bool> { data.selectionChangedEvent.Clone() }).Disconnect(id)
+        cells.Read(self.cell, fn(data snapshotBrowserData) cells.Signal<String> { data.noticeEvent.Clone() }).Disconnect(id)
+    }
+
+    /// The entry a row of the list stands for.
+    fn itemOf(self, item sit.ModelItem) EntryItem {
+        const key = match item {
+            Key(value): value
+            _: { return NoEntryItem() }
+        }
+        const place = i32.From(key) else { return NoEntryItem() }
+        const items = self.AllItems()
+        if place < 0 || place >= items.Size() return NoEntryItem()
+        items.At(place)
+    }
+
+    fn ItemAt(self, position u32) EntryItem {
+        const item = self.Filtered().GetItem(position) else { return NoEntryItem() }
+        self.itemOf(item)
+    }
+
+    fn SelectedItems(self) cells.List<EntryItem> {
+        const result = cells.Handles<EntryItem>()
+        const bits = self.Selection().GetSelection()
+        var i u32 = 0
+        while u64.From(i) < bits.GetSize() {
+            result.Add(self.ItemAt(bits.GetNth(i)))
+            i = values.AddU32(i, 1)
+        }
+        return result
+    }
+
+    fn Items(self) cells.List<EntryItem> {
+        return self.AllItems()
+    }
+
+    fn SelectName(self, name String) void {
+        var i u32 = 0
+        while i < self.Filtered().GetNItems() {
+            const e = self.ItemAt(i)
+            if e.Name() == name {
+                discard self.Selection().SelectItem(i, true)
+                self.List().ScrollTo(i, sit.ListScrollFocus() | sit.ListScrollSelect(), sit.NewScrollInfo())
+                return
+            }
+            i = values.AddU32(i, 1)
+        }
+    }
+
+    fn FocusList(self) void {
+        discard self.List().GrabFocus()
+    }
+
+    fn GoUp(self) void {
+        if self.Folder() == "" return
+        const parent = values.DirectoryName(self.Folder()) if strings.Contains(self.Folder(), "/") else ""
+        const child = values.BaseName(self.Folder())
+        self.OpenFolder(parent, .Some(strings.Copy(child)))
+    }
+
+    fn OpenFolder(self, path String, selectValue Option<String>) void {
+        self.SetFolder(strings.Copy(path))
+        self.EmitFolderChanged(path)
+        const owner = self.Clone()
+        const selectValue2 = cells.CopyOption(selectValue)
+        fibers.Start(fn() void capture($owner, $selectValue2) {
+            owner.Load(owner.Snapshot(), selectValue2)
+        })
+    }
+
+    fn ShowSnapshot(self, item SnapshotItem, path String, selectValue Option<String>) void {
+        self.SetFolder(strings.Copy(path))
+        self.Load(item, selectValue)
+    }
+
+    fn FolderTitle(self) String {
+        if self.Folder() == "" return tr("Home")
+        return values.BaseName(self.Folder())
+    }
+
+    fn SyncEmpty(self) void {
+        if self.Body().GetVisibleChildName() == "loading" return
+        if self.Filtered().GetNItems() > 0 {
+            self.Body().SetVisibleChildName("list")
+            return
+        }
+        if self.AllItems().Size() > 0 && self.ChangesOnly() {
+            self.Empty().SetIconName("folder")
+            self.Empty().SetTitle(tr("No Changes"))
+            self.Empty().SetDescription(tr("Nothing in this folder changed in this backup."))
+        }
+        self.Body().SetVisibleChildName("empty")
+    }
+
+    fn Load(self, item SnapshotItem, selectValue Option<String>) void {
+        if item.IsNull() return
+        self.SetGeneration(values.AddU32(self.Generation(), 1))
+        const gen = self.Generation()
+        self.SetSnapshot(item.Clone())
+        self.TitleLabel().SetLabel(self.FolderTitle())
+        self.DateLabel().SetLabel(item.Title())
+        self.UpButton().SetSensitive(self.Folder() != "")
+        const items = cells.Handles<EntryItem>()
+        var problemTitle = ""
+        var problemText = ""
+        const owner = self.Clone()
+        const loadingTimer = sit.AddTimeout(0, 150, fn() bool capture(gen, $owner) {
+            if gen == owner.Generation() {
+                owner.Body().SetVisibleChildName("loading")
+            }
+            return false
+        })
+        var failure Option<values.Fault> = .None
+        while true {
+            if item.Live() {
+                const done = self.ListLive(items) else fault {
+                    failure = .Some(fault)
+                    break
+                }
+                discard done
+            } else {
+                const tables = self.App().Daemon().ListDirectory(item.IdValue(), self.Folder()) else fault {
+                    failure = .Some(fault)
+                    break
+                }
+                for table in tables.Items() {
+                    const entry = NewEntryItemFromTable(table)
+                    if strings.StartsWith(entry.Name(), ".") && !self.ShowHidden() continue
+                    items.Add(entry.Clone())
+                }
+            }
+            break
+        }
+        if !failure.IsNone() {
+            problemTitle = tr("Not in Your Home Now") if item.Live() else tr("Not in This Backup")
+            problemText = tr("Folder deleted. Pick an earlier backup.") if item.Live() else tr("This folder was not backed up at this time.")
+        }
+        if gen != self.Generation() return
+        discard sit.RemoveSource(loadingTimer)
+        items.Sort(fn(a EntryItem, b EntryItem) i32 {
+            if a.IsDir() != b.IsDir() {
+                return -1 if a.IsDir() else 1
+            }
+            return values.Collate(a.Name(), b.Name())
+        })
+        self.Store().RemoveAll()
+        self.SetAllItems(items.Clone())
+        const count = u32.From(items.Size()) else { return }
+        self.Store().SpliceWith(0, 0, count, fn(position u32) sit.ModelItem { .Key(u64.From(position)) })
+        self.Body().SetVisibleChildName("list")
+        if problemTitle != "" {
+            self.Empty().SetIconName("folder")
+            self.Empty().SetTitle(problemTitle)
+            self.Empty().SetDescription(problemText)
+            self.Body().SetVisibleChildName("empty")
+        } else {
+            if items.Size() == 0 {
+                self.Empty().SetIconName("folder")
+                self.Empty().SetTitle(tr("Empty Folder"))
+                self.Empty().SetDescription(tr("There was nothing in this folder."))
+                self.Body().SetVisibleChildName("empty")
+            } else {
+                self.SyncEmpty()
+            }
+        }
+        if !selectValue.IsNone() {
+            self.SelectName(cells.OrEmpty(selectValue))
+        }
+    }
+
+    fn ListLive(self, items cells.List<EntryItem>) Result<bool, values.Fault> {
+        const dir = platform.FileForPath(values.JoinPath([values.HomeDirectory(), self.Folder()]))
+        const got = platform.EnumerateChildren(dir, false) else fault { return .Err(fault) }
+        const enumerator = got.Clone()
+        const known = cells.TextMap<EntryItem>(fn(value EntryItem) EntryItem { value.Clone() })
+        while true {
+            const infos = enumerator.NextFiles(200)
+            if infos.IsNull() break
+            for info in infos.Items() {
+                if strings.StartsWith(info.GetName(), ".") && !self.ShowHidden() continue
+                const e = NewEntryItem()
+                e.SetName(info.GetName())
+                e.SetPath(e.Name() if self.Folder() == "" else self.Folder() + "/" + e.Name())
+                const typeValue = info.GetFileType()
+                e.SetKind("directory" if typeValue == platform.FileKind.Directory else ("symlink" if typeValue == platform.FileKind.SymbolicLink else "file"))
+                e.SetSize(values.UlongOfI64(info.GetSize()))
+                const dt = info.GetModificationDateTime()
+                e.SetMtime(dt.ToUnix() if !dt.IsNull() else 0)
+                e.GuessType()
+                known.Set(e.Name(), e.Clone())
+                items.Add(e.Clone())
+            }
+        }
+        const latest = self.LatestId()
+        const excluded = engine.NewExclusions(self.App().Settings().GetStrv("exclusions"))
+        for e in items.Items() {
+            if excluded.Excluded(e.Path()) {
+                e.SetOrigin("excluded")
+            }
+        }
+        if latest == "" return .Ok(true)
+        const tables = self.App().Daemon().ListDirectory(latest, self.Folder()) else { return .Ok(true) }
+        for table in tables.Items() {
+            const old = NewEntryItemFromTable(table)
+            if old.Change() == "removed" continue
+            if strings.StartsWith(old.Name(), ".") && !self.ShowHidden() continue
+            if !known.Has(old.Name()) {
+                old.SetChange("removed")
+                old.SetOrigin(latest)
+                items.Add(old.Clone())
+                continue
+            }
+            const now = known.At(old.Name())
+            if !now.IsDir() && (now.Size() != old.Size() || now.Mtime() != old.Mtime()) { now.SetChange("changed") }
+            now.SetOrigin(latest)
+        }
+        for e2 in items.Items() {
+            if e2.Origin() == "" && e2.Change() == "none" { e2.SetChange("added") }
+            if e2.Origin() == "excluded" {
+                e2.SetOrigin("")
+                e2.SetChange("none")
+            }
+        }
+        .Ok(true)
+    }
+
+    fn LatestId(self) String {
+        return self.LatestSnapshot()
+    }
+}
+
+fn NoSnapshotBrowser() SnapshotBrowser { SnapshotBrowser { native = .None cell = cells.NullCell<snapshotBrowserData>() } }
+
+fn snapshotBrowserFields() snapshotBrowserData {
+
+    snapshotBrowserData {
+        store = .Some(sit.NewListStore())
+        filtered = .None
+        selection = .None
+        list = .None
+        body = .None
+        empty = .None
+        titleLabel = .None
+        dateLabel = .None
+        upButton = .None
+        generation = 0
+        allItems = cells.Handles<EntryItem>()
+        app = NoBackupsApp()
+        folder = ""
+        snapshot = NoSnapshotItem()
+        changesOnly = false
+        showHidden = false
+        latestSnapshot = ""
+        folderChangedEvent = cells.NewSignal<String>()
+        previewRequestedEvent = cells.NewSignal<EntryItem>()
+        selectionChangedEvent = cells.NewSignal<bool>()
+        noticeEvent = cells.NewSignal<String>()
+    }
+}
+
+fn freshSnapshotBrowser() SnapshotBrowser {
+    const base = sit.NewBox(sit.Orientation.Horizontal, 0)
+    SnapshotBrowser { native = .Some(base) cell = cells.NewCell(snapshotBrowserFields()) }
+}
+
+fn NewSnapshotBrowser(app BackupsApp) SnapshotBrowser {
+    const made = freshSnapshotBrowser()
+    made.SetApp(app.Clone())
+    made.base().SetOrientation(sit.Orientation.Vertical)
+    made.base().SetSpacing(0)
+    made.base().AddCssClass("tt-card")
+    made.base().SetOverflow(sit.Overflow.Hidden)
+    const header = sit.NewBox(sit.Orientation.Horizontal, 8)
+    header.AddCssClass("tt-card-header")
+    made.SetUpButton(sit.NewButtonFromIconName("go-up-symbolic"))
+    made.UpButton().SetTooltipText(tr("Enclosing Folder (Alt+Up)"))
+    made.UpButton().AddCssClass("flat")
+    const owner = made.Clone()
+    discard made.UpButton().OnClicked(fn() void capture($owner) {
+        owner.GoUp()
+    })
+    header.Append(made.UpButton())
+    const titles = sit.NewBox(sit.Orientation.Vertical, 0)
+    titles.SetHexpand(true)
+    made.SetTitleLabel(sit.NewLabel(""))
+    made.TitleLabel().AddCssClass("heading")
+    made.TitleLabel().SetXalign(0)
+    made.TitleLabel().SetEllipsize(sit.EllipsizeMode.Start)
+    titles.Append(made.TitleLabel())
+    made.SetDateLabel(sit.NewLabel(""))
+    made.DateLabel().AddCssClass("caption")
+    made.DateLabel().AddCssClass("dim-label")
+    made.DateLabel().SetXalign(0)
+    titles.Append(made.DateLabel())
+    header.Append(titles)
+    const changes = sit.NewToggleButtonWithLabel(tr("Changes Only"))
+    changes.SetTooltipText(tr("Show only what changed in this backup"))
+    changes.SetValign(sit.Align.Center)
+    changes.SetActive(made.ChangesOnly())
+    const following = made.Clone()
+    discard changes.OnToggled(fn() void capture(changes, $following) { following.SetChangesOnly(changes.GetActive()) })
+    const watched = made.Clone()
+    discard made.OnNotify("changes-only", fn() void capture(changes, $watched) { changes.SetActive(watched.ChangesOnly()) })
+    header.Append(changes)
+    made.base().Append(header)
+    const columns = sit.NewBox(sit.Orientation.Horizontal, 12)
+    columns.AddCssClass("tt-columns")
+    const nameCol = sit.NewLabel(tr("Name"))
+    nameCol.SetHexpand(true)
+    nameCol.SetXalign(0)
+    columns.Append(nameCol)
+    const modCol = sit.NewLabel(tr("Modified"))
+    modCol.SetWidthChars(16)
+    modCol.SetXalign(0)
+    columns.Append(modCol)
+    const sizeCol = sit.NewLabel(tr("Size"))
+    sizeCol.SetWidthChars(9)
+    sizeCol.SetXalign(1)
+    columns.Append(sizeCol)
+    made.base().Append(columns)
+    const owner2 = made.Clone()
+    const filter = sit.NewCustomFilter(fn(o sit.ModelItem) bool capture($owner2) {
+        const e = owner2.itemOf(o)
+        return !owner2.ChangesOnly() || e.Change() != "none"
+    })
+    made.SetFiltered(sit.NewFilterListModel(made.Store(), filter))
+    const owner3 = made.Clone()
+    discard made.OnNotify("changes-only", fn() void capture(filter, $owner3) {
+        filter.Changed(sit.FilterChange.Different)
+        owner3.SyncEmpty()
+    })
+    made.SetSelection(sit.NewMultiSelection(made.Filtered()))
+    const owner4 = made.Clone()
+    discard made.Selection().OnSelectionChanged(fn(valueValue u32, valueValue2 u32) void capture($owner4) {
+        owner4.EmitSelectionChanged()
+    })
+    const factory = sit.NewSignalListItemFactory()
+    discard factory.OnSetup(fn(obj sit.ListItem) void {
+        const li = obj
+        const row = sit.NewBox(sit.Orientation.Horizontal, 12)
+        row.AddCssClass("tt-row")
+        const icon = sit.NewImage()
+        icon.SetPixelSize(24)
+        row.Append(icon)
+        const name = sit.NewLabel("")
+        name.SetXalign(0)
+        name.SetHexpand(true)
+        name.SetEllipsize(sit.EllipsizeMode.Middle)
+        row.Append(name)
+        const chip = sit.NewLabel("")
+        chip.AddCssClass("tt-change")
+        chip.SetValign(sit.Align.Center)
+        row.Append(chip)
+        const modified = sit.NewLabel("")
+        modified.SetWidthChars(16)
+        modified.SetXalign(0)
+        modified.AddCssClass("dim-label")
+        row.Append(modified)
+        const size = sit.NewLabel("")
+        size.SetWidthChars(9)
+        size.SetXalign(1)
+        size.AddCssClass("dim-label")
+        row.Append(size)
+        li.SetChild(row)
+    })
+    const binding = made.Clone()
+    discard factory.OnBind(fn(obj sit.ListItem) void capture($binding) {
+        const li = obj
+        const bound = li.GetItem() else { return }
+        const e = binding.itemOf(bound)
+        const row = values.Must(values.Must(li.GetChild()).AsBox())
+        const icon = values.Must(values.Must(row.GetFirstChild()).AsImage())
+        const name = values.Must(values.Must(icon.GetNextSibling()).AsLabel())
+        const chip = values.Must(values.Must(name.GetNextSibling()).AsLabel())
+        const modified = values.Must(values.Must(chip.GetNextSibling()).AsLabel())
+        const size = values.Must(values.Must(modified.GetNextSibling()).AsLabel())
+        icon.SetFromGicon(e.Icon())
+        name.SetLabel(e.Name())
+        const text = ChangeLabel(e.Change())
+        chip.SetLabel("" if e.Change() == "contains" else strings.Copy(text))
+        chip.SetVisible(e.Change() != "none")
+        chip.SetTooltipText(text)
+        for c in cells.TextsOf(["added", "changed", "removed", "contains"]).Items() {
+            chip.RemoveCssClass("tt-change-" + c)
+        }
+        chip.AddCssClass("tt-change-" + e.Change())
+        if e.Change() == "removed" {
+            row.AddCssClass("tt-row-removed")
+        } else {
+            row.RemoveCssClass("tt-row-removed")
+        }
+        modified.SetLabel(e.ModifiedText())
+        size.SetLabel(e.SizeText())
+        row.SetTooltipText(tr("Deleted after the previous backup. Restore brings back its last copy.") if e.Change() == "removed" else "")
+    })
+    made.SetList(sit.NewListView(.Some(made.Selection().AsSelectionModel()), .Some(factory.AsListItemFactory())))
+    made.List().AddCssClass("tt-list")
+    const owner5 = made.Clone()
+    discard made.List().OnActivate(fn(pos u32) void capture($owner5) {
+        const e = owner5.ItemAt(pos)
+        if e.IsDir() && e.Change() != "removed" {
+            owner5.OpenFolder(e.Path(), .None)
+        } else {
+            owner5.EmitPreviewRequested(e)
+        }
+    })
+    const keys = sit.NewEventControllerKey()
+    keys.SetPropagationPhase(sit.PropagationPhase.Capture)
+    const owner6 = made.Clone()
+    discard keys.OnKeyPressed(fn(keyval u32, code u32, stateValue u32) bool capture($owner6) {
+        if keyval == sit.Keyspace() {
+            const sel = owner6.SelectedItems()
+            if sel.Size() > 0 {
+                owner6.EmitPreviewRequested(sel.At(0))
+            }
+            return true
+        }
+        if keyval == sit.KeyBackSpace() || keyval == sit.KeyUp() && (stateValue & sit.ModifierTypeAltMask()) != 0 {
+            owner6.GoUp()
+            return true
+        }
+        return false
+    })
+    made.List().AddController(keys)
+    const scroll = sit.NewScrolledWindow()
+    const policy = scroll.GetPolicy()
+    scroll.SetPolicy(sit.PolicyType.Never, policy.VscrollbarPolicy)
+    scroll.SetVexpand(true)
+    scroll.SetChild(made.List())
+    made.SetEmpty(sinty.NewStatusPage("", "", ""))
+    made.Empty().SetCompact(true)
+    made.Empty().SetIconName("folder")
+    const loading = sit.NewSpinner()
+    loading.SetSpinning(true)
+    loading.SetHalign(sit.Align.Center)
+    loading.SetValign(sit.Align.Center)
+    loading.SetSizeRequest(24, loading.GetSizeRequest()[1])
+    loading.SetSizeRequest(loading.GetSizeRequest()[0], 24)
+    made.SetBody(sit.NewStack())
+    made.Body().SetVexpand(true)
+    discard made.Body().AddNamed(scroll, "list")
+    discard made.Body().AddNamed(made.Empty().Root, "empty")
+    discard made.Body().AddNamed(loading, "loading")
+    made.base().Append(made.Body())
+    made
+}

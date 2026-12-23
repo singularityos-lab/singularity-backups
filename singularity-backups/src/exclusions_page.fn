@@ -1,0 +1,236 @@
+package main
+
+import sinty
+import sinty.cells
+import sinty.fibers
+import sinty.i18n
+import sinty.platform
+import sinty.values
+import sit
+import std.text as strings
+
+struct exclusionsPageData {
+    listGroup Option<sinty.PreferencesGroup>
+    rows cells.List<sit.WidgetRef>
+    addRow Option<sinty.EntryRow>
+    app BackupsApp
+}
+
+struct ExclusionsPage implements cells.Handle<ExclusionsPage> {
+    native Option<sit.Box>
+    cell cells.Cell<exclusionsPageData>
+
+    fn Clone(self) ExclusionsPage { ExclusionsPage { native = self.native cell = self.cell.Clone() } }
+
+    fn Same(self, other ExclusionsPage) bool { self.cell.Same(other.cell) }
+
+    fn IsNull(self) bool { self.cell.IsNull() }
+
+    fn Id(self) u64 { self.cell.Id() }
+
+    fn base(self) sit.Box { values.Must(self.native) }
+
+    fn ListGroup(self) sinty.PreferencesGroup { cells.Read(self.cell, fn(data exclusionsPageData) sinty.PreferencesGroup { values.Must(data.listGroup) }) }
+
+    fn SetListGroup(self, value sinty.PreferencesGroup) void { self.cell.Edit(fn(&data exclusionsPageData) void capture(value) { data.listGroup = .Some(value) }) }
+
+    fn Rows(self) cells.List<sit.WidgetRef> { cells.Read(self.cell, fn(data exclusionsPageData) cells.List<sit.WidgetRef> { data.rows.Clone() }) }
+
+    fn SetRows(self, value cells.List<sit.WidgetRef>) void { self.cell.Edit(fn(&data exclusionsPageData) void capture(value) { data.rows = value.Clone() }) }
+
+    fn AddRow(self) sinty.EntryRow { cells.Read(self.cell, fn(data exclusionsPageData) sinty.EntryRow { values.Must(data.addRow) }) }
+
+    fn SetAddRow(self, value sinty.EntryRow) void { self.cell.Edit(fn(&data exclusionsPageData) void capture(value) { data.addRow = .Some(value) }) }
+
+    fn App(self) BackupsApp { cells.Read(self.cell, fn(data exclusionsPageData) BackupsApp { data.app.Clone() }) }
+
+    fn SetApp(self, value BackupsApp) void { self.cell.Edit(fn(&data exclusionsPageData) void capture(value) { data.app = value.Clone() }) }
+
+    fn Load(self) void {
+        for r in self.Rows().Items() {
+            self.ListGroup().RemoveRow(r)
+        }
+        self.Rows().Clear()
+        const patterns = self.App().Settings().GetStrv("exclusions")
+        if patterns.Size() == 0 {
+            const empty = sinty.NewStatusPage("", "", "")
+            empty.SetCompact(true)
+            empty.SetIconName("user-home")
+            empty.SetTitle(tr("Everything Is Backed Up"))
+            empty.SetDescription(tr("The whole home folder, caches included."))
+            const holder = sit.NewListBoxRow()
+            holder.SetActivatable(false)
+            holder.SetSelectable(false)
+            holder.SetChild(empty.Root)
+            self.ListGroup().AddRow(holder)
+            self.Rows().Add(holder.AsWidget())
+            return
+        }
+        for p in patterns.Items() {
+            const pattern = strings.Copy(p)
+            const row = sinty.NewActionRow(pattern, ExclusionsPageDescribe(pattern))
+            row.SetIconName("folder-symbolic" if strings.StartsWith(pattern, "/") else "edit-find-symbolic")
+            const row2 = row
+            const remove = sit.NewButtonFromIconName("user-trash-symbolic")
+            remove.SetTooltipText(tr("Back Up Again"))
+            remove.SetValign(sit.Align.Center)
+            remove.AddCssClass("flat")
+            const owner = self.Clone()
+            const pattern2 = strings.Copy(pattern)
+            discard remove.OnClicked(fn() void capture($owner, $pattern2) {
+                var kept = cells.Texts()
+                for e in owner.App().Settings().GetStrv("exclusions").Items() {
+                    if !strings.Equal(e, pattern2) {
+                        kept.Add(strings.Copy(e))
+                    }
+                }
+                discard owner.App().Settings().SetStrv("exclusions", kept)
+                owner.Load()
+            })
+            row2.AddSuffix(remove)
+            self.ListGroup().AddRow(row2.AsWidget())
+            self.Rows().Add(row2.AsWidget())
+        }
+    }
+
+    fn AddPattern(self, raw String) void {
+        const p = cells.Strip(raw)
+        if p == "" return
+        var list = self.App().Settings().GetStrv("exclusions")
+        if !list.Contains(p) {
+            list.Add(strings.Copy(p))
+        }
+        discard self.App().Settings().SetStrv("exclusions", list)
+        self.AddRow().Entry.SetText("")
+        self.Load()
+    }
+
+    fn ChooseFolder(self) void {
+        const folder = PickFolder(self.App(), tr("Choose a Folder to Exclude"), values.HomeDirectory()) else { return }
+        const rel = HomeRelative(platform.FileForPath(folder))
+        if strings.StartsWith(rel, OutsideMark()) || rel == "" {
+            self.App().ShowToast(tr("Choose a folder inside your home folder"))
+            return
+        }
+        self.AddPattern("/" + rel)
+    }
+}
+
+/// Asks for a folder; nothing when the person gives up.
+fn PickFolder(app BackupsApp, title String, start String) Option<String> { PickFolderNamed(app, title, "", start) }
+
+/// Asks for a folder with its own label on the button that accepts it.
+fn PickFolderNamed(app BackupsApp, title String, accept String, start String) Option<String> {
+    const parent = app.Window().NativeWindow()
+    fibers.Await<Option<String>>(
+        fn(given fibers.Answer<Option<String>>) void capture(title, accept, start, parent) {
+            const dialog = sit.NewFileDialog()
+            dialog.SetTitle(title)
+            if accept.Len() > 0 { dialog.SetAcceptLabel(accept) }
+            if start.Len() > 0 { dialog.SetInitialFolder(start) }
+            const back = given.Clone()
+            dialog.SelectFolderAsync(
+                parent,
+                .None,
+                fn(asked sit.FileDialog, $result sit.FileDialogResult) void capture($back) {
+                    match asked.SelectFolderFinish($result) {
+                        Ok(path): back.Give(.Some(path))
+                        Err(_): back.Give(.None)
+                    }
+                }
+            )
+        }
+    )
+}
+
+fn NoExclusionsPage() ExclusionsPage { ExclusionsPage { native = .None cell = cells.NullCell<exclusionsPageData>() } }
+
+fn exclusionsPageFields() exclusionsPageData {
+
+    exclusionsPageData {
+        listGroup = .None
+        rows = cells.NewList<sit.WidgetRef>(fn(value sit.WidgetRef) sit.WidgetRef { value }, fn(left sit.WidgetRef, right sit.WidgetRef) bool { false })
+        addRow = .None
+        app = NoBackupsApp()
+    }
+}
+
+fn freshExclusionsPage() ExclusionsPage {
+    const base = sit.NewBox(sit.Orientation.Horizontal, 0)
+    ExclusionsPage { native = .Some(base) cell = cells.NewCell(exclusionsPageFields()) }
+}
+
+fn NewExclusionsPage(app BackupsApp) ExclusionsPage {
+    const made = freshExclusionsPage()
+    made.SetApp(app.Clone())
+    made.base().SetOrientation(sit.Orientation.Vertical)
+    made.base().SetSpacing(0)
+    made.base().AddCssClass("backups-page")
+    const scroll = sit.NewScrolledWindow()
+    const policy = scroll.GetPolicy()
+    scroll.SetPolicy(sit.PolicyType.Never, policy.VscrollbarPolicy)
+    scroll.SetVexpand(true)
+    const content = sit.NewBox(sit.Orientation.Vertical, 24)
+    content.SetMarginTop(24)
+    content.SetMarginBottom(32)
+    content.SetMarginStart(24)
+    content.SetMarginEnd(24)
+    const heading = sit.NewLabel(tr("Excluded Items"))
+    heading.AddCssClass("title-1")
+    heading.SetXalign(0)
+    content.Append(heading)
+    const intro = sit.NewLabel(tr("These files and folders are never backed up. Caches and temporary files are excluded to save space."))
+    intro.AddCssClass("dim-label")
+    intro.SetXalign(0)
+    intro.SetWrap(true)
+    content.Append(intro)
+    const addGroup = sinty.NewDescribedPreferencesGroup(tr("Add an Exclusion"), tr("A name such as node_modules matches everywhere, a path such as /Videos/Raw starts at your home folder, and * matches any text."))
+    made.SetAddRow(sinty.NewEntryRow(tr("Name or Pattern"), ""))
+    const addButton = sit.NewButtonWithLabel(tr("Add"))
+    addButton.SetValign(sit.Align.Center)
+    const owner = made.Clone()
+    discard addButton.OnClicked(fn() void capture($owner) {
+        owner.AddPattern(owner.AddRow().Entry.GetText())
+    })
+    const owner2 = made.Clone()
+    discard made.AddRow().Entry.OnActivate(fn() void capture($owner2) {
+        owner2.AddPattern(owner2.AddRow().Entry.GetText())
+    })
+    made.AddRow().AddSuffix(addButton)
+    addGroup.AddRow(made.AddRow().AsWidget())
+    const row = sinty.NewActionRow(tr("A Folder in Your Home"), tr("Pick a folder to leave out, such as a large downloads folder"))
+    row.SetIconName("folder")
+    const folderRow = row
+    const choose = sit.NewButtonWithLabel(tr("Choose…"))
+    choose.SetValign(sit.Align.Center)
+    const owner4 = made.Clone()
+    discard choose.OnClicked(fn() void capture($owner4) {
+        const owner3 = owner4.Clone()
+        fibers.Start(fn() void capture($owner3) {
+            owner3.ChooseFolder()
+        })
+    })
+    folderRow.AddSuffix(choose)
+    addGroup.AddRow(folderRow.AsWidget())
+    content.Append(addGroup.AsWidget())
+    made.SetListGroup(sinty.NewPreferencesGroup(tr("Current Exclusions")))
+    const reset = sit.NewButtonWithLabel(tr("Restore Defaults"))
+    const app2 = app.Clone()
+    const owner5 = made.Clone()
+    discard reset.OnClicked(fn() void capture($app2, $owner5) {
+        owner5.App().Settings().Reset("exclusions")
+        owner5.Load()
+    })
+    made.ListGroup().AddHeaderSuffix(reset)
+    content.Append(made.ListGroup().AsWidget())
+    scroll.SetChild(sinty.NewClamp(content, 640))
+    made.base().Append(scroll)
+    made
+}
+
+fn ExclusionsPageDescribe(pattern String) String {
+    if strings.StartsWith(pattern, "/") return tr("This folder in your home")
+    if strings.Contains(pattern, "*") || strings.Contains(pattern, "?") return tr("Every name that matches")
+    if strings.Contains(pattern, "/") return tr("This path, wherever it appears")
+    return tr("Every file or folder with this name")
+}

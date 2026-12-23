@@ -94,11 +94,14 @@ fn readState(kept platform.KeyFile) Result<stateFileData, values.Fault> {
 fn NewStateFile() StateFile {
     const kept = platform.NewKeyFile()
     var data = stateFileData { lastSuccess = 0 lastFailure = 0 lastError = "" lastSnapshot = "" }
-    if kept.LoadFromFile(stateFilePath(), 0).IsOk() {
-        match readState(kept) {
-            Ok(found): { data = found }
-            Err(_): {}
+    match kept.LoadFromFile(stateFilePath(), 0) {
+        Ok(_): {
+            match readState(kept) {
+                Ok(found): { data = found }
+                Err(_): {}
+            }
         }
+        Err(_): {}
     }
     StateFile { cell = cells.NewCell<stateFileData>($data) }
 }

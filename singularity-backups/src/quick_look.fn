@@ -1,0 +1,297 @@
+package main
+
+import sinty
+import sinty.appcore
+import sinty.cells
+import sinty.i18n
+import sinty.numeric
+import sinty.platform
+import sinty.streams
+import sinty.values
+import sit.gio as gio
+import sit
+import std.text as strings
+
+struct quickLookData {
+    motion Option<sinty.MotionBin>
+    icon Option<sit.Image>
+    title Option<sit.Label>
+    subtitle Option<sit.Label>
+    stage Option<sit.Stack>
+    picture Option<sit.Picture>
+    text Option<sit.TextView>
+    bigIcon Option<sit.Image>
+    facts Option<sit.Label>
+    restoreButton Option<sit.Button>
+    current EntryItem
+    restoreRequestedEvent cells.Signal<EntryItem>
+}
+
+struct QuickLook implements cells.Handle<QuickLook> {
+    base sit.WidgetRef
+    cell cells.Cell<quickLookData>
+
+    fn Clone(self) QuickLook { QuickLook { base = self.base cell = self.cell.Clone() } }
+
+    fn Same(self, other QuickLook) bool { self.cell.Same(other.cell) }
+
+    fn IsNull(self) bool { self.cell.IsNull() }
+
+    fn Id(self) u64 { self.cell.Id() }
+
+    fn Motion(self) sinty.MotionBin { cells.Read(self.cell, fn(data quickLookData) sinty.MotionBin { values.Must(data.motion) }) }
+
+    fn SetMotion(self, value sinty.MotionBin) void { self.cell.Edit(fn(&data quickLookData) void capture(value) { data.motion = .Some(value) }) }
+
+    fn Icon(self) sit.Image { cells.Read(self.cell, fn(data quickLookData) sit.Image { values.Must(data.icon) }) }
+
+    fn SetIcon(self, value sit.Image) void { self.cell.Edit(fn(&data quickLookData) void capture(value) { data.icon = .Some(value) }) }
+
+    fn Title(self) sit.Label { cells.Read(self.cell, fn(data quickLookData) sit.Label { values.Must(data.title) }) }
+
+    fn SetTitle(self, value sit.Label) void { self.cell.Edit(fn(&data quickLookData) void capture(value) { data.title = .Some(value) }) }
+
+    fn Subtitle(self) sit.Label { cells.Read(self.cell, fn(data quickLookData) sit.Label { values.Must(data.subtitle) }) }
+
+    fn SetSubtitle(self, value sit.Label) void { self.cell.Edit(fn(&data quickLookData) void capture(value) { data.subtitle = .Some(value) }) }
+
+    fn Stage(self) sit.Stack { cells.Read(self.cell, fn(data quickLookData) sit.Stack { values.Must(data.stage) }) }
+
+    fn SetStage(self, value sit.Stack) void { self.cell.Edit(fn(&data quickLookData) void capture(value) { data.stage = .Some(value) }) }
+
+    fn Picture(self) sit.Picture { cells.Read(self.cell, fn(data quickLookData) sit.Picture { values.Must(data.picture) }) }
+
+    fn SetPicture(self, value sit.Picture) void { self.cell.Edit(fn(&data quickLookData) void capture(value) { data.picture = .Some(value) }) }
+
+    fn Text(self) sit.TextView { cells.Read(self.cell, fn(data quickLookData) sit.TextView { values.Must(data.text) }) }
+
+    fn SetText(self, value sit.TextView) void { self.cell.Edit(fn(&data quickLookData) void capture(value) { data.text = .Some(value) }) }
+
+    fn BigIcon(self) sit.Image { cells.Read(self.cell, fn(data quickLookData) sit.Image { values.Must(data.bigIcon) }) }
+
+    fn SetBigIcon(self, value sit.Image) void { self.cell.Edit(fn(&data quickLookData) void capture(value) { data.bigIcon = .Some(value) }) }
+
+    fn Facts(self) sit.Label { cells.Read(self.cell, fn(data quickLookData) sit.Label { values.Must(data.facts) }) }
+
+    fn SetFacts(self, value sit.Label) void { self.cell.Edit(fn(&data quickLookData) void capture(value) { data.facts = .Some(value) }) }
+
+    fn RestoreButton(self) sit.Button { cells.Read(self.cell, fn(data quickLookData) sit.Button { values.Must(data.restoreButton) }) }
+
+    fn SetRestoreButton(self, value sit.Button) void { self.cell.Edit(fn(&data quickLookData) void capture(value) { data.restoreButton = .Some(value) }) }
+
+    fn Current(self) EntryItem { cells.Read(self.cell, fn(data quickLookData) EntryItem { data.current.Clone() }) }
+
+    fn SetCurrent(self, value EntryItem) void { self.cell.Edit(fn(&data quickLookData) void capture(value) { data.current = value.Clone() }) }
+
+    fn OnRestoreRequested(self, $handler fn(EntryItem) void) u64 { cells.Read(self.cell, fn(data quickLookData) cells.Signal<EntryItem> { data.restoreRequestedEvent.Clone() }).Connect($handler) }
+
+    fn EmitRestoreRequested(self, item EntryItem) void { cells.Read(self.cell, fn(data quickLookData) cells.Signal<EntryItem> { data.restoreRequestedEvent.Clone() }).Emit(item) }
+
+    fn ForgetRestoreRequested(self, id u64) void { cells.Read(self.cell, fn(data quickLookData) cells.Signal<EntryItem> { data.restoreRequestedEvent.Clone() }).Disconnect(id) }
+
+    fn DisconnectHandler(self, id u64) void {
+        cells.Read(self.cell, fn(data quickLookData) cells.Signal<EntryItem> { data.restoreRequestedEvent.Clone() }).Disconnect(id)
+    }
+
+    fn place(self, width i32, height i32) void {
+        const w = values.IntOfF64(numeric.Min(820.0, f64.From(width) * 0.62))
+        const h = values.IntOfF64(numeric.Min(620.0, f64.From(height) * 0.74))
+        self.Motion().Widget.SizeAllocate((width - w) / 2, (height - h) / 2, w, h, -1)
+    }
+
+    fn ShowFile(self, entry EntryItem, path String, whenValue String, restorable bool) void {
+        self.SetCurrent(entry.Clone())
+        self.Icon().SetFromGicon(entry.Icon())
+        self.Title().SetLabel(entry.Name())
+        var size = entry.SizeText()
+        if size == "" {
+            size = tr("Folder")
+        }
+        var line = strings.Copy(size)
+        if whenValue != "" {
+            line = i18n.Fill2(tr("%s, from the backup of %s"), size, whenValue)
+        }
+        self.Subtitle().SetLabel(line)
+        self.RestoreButton().SetVisible(restorable)
+        const typeValue = entry.ContentType()
+        if !self.showImage(entry, path, typeValue) && !self.showText(entry, path, typeValue) { self.ShowOther(entry) }
+        self.base.SetVisible(true)
+        discard sinty.Reveal(self.Motion().Widget, sinty.Preset.ScaleFade, 0)
+        discard self.RestoreButton().GrabFocus()
+    }
+
+    fn showImage(self, entry EntryItem, path String, kind String) bool {
+        if entry.IsDir() || !gio.ContentTypeIsA(kind, "image/*") return false
+        const texture = appcore.ReadTexture(path) else { return false }
+        self.Picture().SetPaintable(texture)
+        self.Stage().SetVisibleChildName("image")
+        true
+    }
+
+    fn showText(self, entry EntryItem, path String, kind String) bool {
+        if entry.IsDir() || !gio.ContentTypeIsA(kind, "text/plain") return false
+        const input = streams.OpenFile(path) else { return false }
+        const data = values.NewOctets(QuickLookTextLimit())
+        var count i64 = 0
+        const got = input.ReadAll(data, &count, streams.NoCancellable()) else { return false }
+        discard got
+        const start = data.Slice(0, values.IntOfI64(count))
+        self.Text().GetBuffer().SetText(values.ValidText(start.Text()), -1)
+        self.Stage().SetVisibleChildName("text")
+        true
+    }
+
+    fn ShowOther(self, entry EntryItem) void {
+        self.BigIcon().SetFromGicon(entry.Icon())
+        const kind = gio.ContentTypeGetDescription(entry.ContentType())
+        const whenValue = entry.ModifiedText()
+        self.Facts().SetLabel(kind + "\n" + (i18n.Fill1(tr("Modified %s"), whenValue) if whenValue != "" else ""))
+        self.Stage().SetVisibleChildName("other")
+    }
+
+    fn Close(self) void {
+        if !self.base.GetVisible() return
+        const anim = sinty.Conceal(self.Motion().Widget, sinty.Preset.Fade, 0)
+        const owner = self.Clone()
+        discard anim.OnDone(fn() void capture($owner) {
+            owner.base.SetVisible(false)
+        })
+    }
+}
+
+fn NoQuickLook() QuickLook { QuickLook { base = sit.NoWidget() cell = cells.NullCell<quickLookData>() } }
+
+fn quickLookFields() quickLookData {
+
+    quickLookData {
+        motion = .None
+        icon = .None
+        title = .None
+        subtitle = .None
+        stage = .None
+        picture = .None
+        text = .None
+        bigIcon = .None
+        facts = .None
+        restoreButton = .None
+        current = NoEntryItem()
+        restoreRequestedEvent = cells.NewSignal<EntryItem>()
+    }
+}
+
+fn freshQuickLook() QuickLook {
+    const base = sit.NewCustomWidget("widget")
+    base.OnMeasure(
+        fn(orientation sit.Orientation, forSize i32) sit.CustomMeasure {
+            sit.CustomMeasure { Minimum = 0 Natural = 0 MinimumBaseline = -1 NaturalBaseline = -1 }
+        }
+    )
+    QuickLook { base = base.AsWidget() cell = cells.NewCell(quickLookFields()) }
+}
+
+fn NewQuickLook() QuickLook {
+    const made = freshQuickLook()
+    made.base.AddCssClass("tt-quicklook")
+    made.base.SetHexpand(true)
+    made.base.SetVexpand(true)
+    const click = sit.NewGestureClick()
+    const owner = made.Clone()
+    discard click.OnPressed(fn(n i32, x f64, y f64) void capture($owner) {
+        var bounds = sit.WidgetBounds { X = 0.0 Y = 0.0 Width = 0.0 Height = 0.0 }
+        const found = owner.Motion().Widget.ComputeBounds(owner.base)
+        match found {
+            Some(place): {
+                bounds = place
+            }
+            None: {}
+        }
+        if !found.IsNone() && !insideBounds(bounds, x, y) {
+            owner.Close()
+        }
+    })
+    made.base.AddController(click)
+    const card = sit.NewBox(sit.Orientation.Vertical, 0)
+    card.AddCssClass("tt-quicklook-card")
+    const header = sit.NewBox(sit.Orientation.Horizontal, 12)
+    header.AddCssClass("tt-card-header")
+    made.SetIcon(sit.NewImage())
+    made.Icon().SetPixelSize(32)
+    header.Append(made.Icon())
+    const titles = sit.NewBox(sit.Orientation.Vertical, 0)
+    titles.SetHexpand(true)
+    made.SetTitle(sit.NewLabel(""))
+    made.Title().AddCssClass("heading")
+    made.Title().SetXalign(0)
+    made.Title().SetEllipsize(sit.EllipsizeMode.Middle)
+    titles.Append(made.Title())
+    made.SetSubtitle(sit.NewLabel(""))
+    made.Subtitle().AddCssClass("caption")
+    made.Subtitle().AddCssClass("dim-label")
+    made.Subtitle().SetXalign(0)
+    titles.Append(made.Subtitle())
+    header.Append(titles)
+    card.Append(header)
+    made.SetStage(sit.NewStack())
+    made.Stage().SetVexpand(true)
+    made.Stage().SetHexpand(true)
+    made.SetPicture(sit.NewPicture())
+    made.Picture().SetContentFit(sit.ContentFit.Contain)
+    made.Picture().SetCanShrink(true)
+    discard made.Stage().AddNamed(made.Picture(), "image")
+    made.SetText(sit.NewTextView())
+    made.Text().SetEditable(false)
+    made.Text().SetCursorVisible(false)
+    made.Text().SetMonospace(true)
+    made.Text().SetWrapMode(sit.WrapMode.WordChar)
+    made.Text().SetLeftMargin(16)
+    made.Text().SetRightMargin(16)
+    made.Text().SetTopMargin(12)
+    made.Text().SetBottomMargin(12)
+    const textScroll = sit.NewScrolledWindow()
+    textScroll.SetChild(made.Text())
+    discard made.Stage().AddNamed(textScroll, "text")
+    const other = sit.NewBox(sit.Orientation.Vertical, 12)
+    other.SetValign(sit.Align.Center)
+    made.SetBigIcon(sit.NewImage())
+    made.BigIcon().SetPixelSize(128)
+    other.Append(made.BigIcon())
+    made.SetFacts(sit.NewLabel(""))
+    made.Facts().AddCssClass("dim-label")
+    made.Facts().SetJustify(sit.Justification.Center)
+    other.Append(made.Facts())
+    discard made.Stage().AddNamed(other, "other")
+    card.Append(made.Stage())
+    const buttons = sit.NewBox(sit.Orientation.Horizontal, 12)
+    buttons.SetHalign(sit.Align.End)
+    buttons.AddCssClass("tt-quicklook-actions")
+    const closeButton = sit.NewButtonWithLabel(tr("Close"))
+    closeButton.AddCssClass("pill")
+    const owner2 = made.Clone()
+    discard closeButton.OnClicked(fn() void capture($owner2) {
+        owner2.Close()
+    })
+    buttons.Append(closeButton)
+    made.SetRestoreButton(sit.NewButtonWithLabel(tr("Restore")))
+    made.RestoreButton().AddCssClass("pill")
+    made.RestoreButton().AddCssClass("suggested-action")
+    const owner3 = made.Clone()
+    discard made.RestoreButton().OnClicked(fn() void capture($owner3) {
+        if !owner3.Current().IsNull() {
+            owner3.EmitRestoreRequested(owner3.Current())
+        }
+    })
+    buttons.Append(made.RestoreButton())
+    card.Append(buttons)
+    made.SetMotion(sinty.NewMotionBin(card))
+    made.Motion().Widget.SetParent(made.base)
+    const placed = made.Clone()
+    const surface = values.Must(made.base.AsCustomWidget())
+    surface.OnAllocate(fn(width i32, height i32, baseline i32) void capture($placed) { placed.place(width, height) })
+    made
+}
+
+fn QuickLookTextLimit() i32 { 128 * 1024 }
+
+fn insideBounds(bounds sit.WidgetBounds, x f64, y f64) bool {
+    x >= bounds.X && y >= bounds.Y && x <= bounds.X + bounds.Width && y <= bounds.Y + bounds.Height
+}

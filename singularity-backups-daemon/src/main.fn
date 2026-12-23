@@ -222,7 +222,7 @@ fn configFiles() cells.List<String> {
         values.JoinPath([engine.SystemConfigFolder(), "singularity", "backups.conf"])
     ])
     const extra = cells.OrEmpty(values.EnvironmentText("SINGULARITY_BACKUPS_CONFIG"))
-    if extra != "" { files.Add(extra) }
+    if extra != "" { files.Add($extra) }
     files
 }
 

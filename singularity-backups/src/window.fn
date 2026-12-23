@@ -1,0 +1,550 @@
+package main
+
+import backups.engine as engine
+import sinty
+import sinty.appcore
+import sinty.cells
+import sinty.fibers
+import sinty.i18n
+import sinty.platform
+import sinty.values
+import sit
+import std.text as strings
+
+struct backupsWindowData {
+    stack Option<sit.Stack>
+    setupPage SetupPage
+    overviewPage OverviewPage
+    exclusionsPage ExclusionsPage
+    timeTravel TimeTravelView
+    unavailablePage Option<sinty.StatusPage>
+    backBubble Option<sit.Button>
+    startBubble Option<sit.Button>
+    browseBubble Option<sit.Button>
+    backUpBubble Option<sit.Button>
+    stopBubble Option<sit.Button>
+    beforeExclusions String
+    wasFullscreen bool
+    pendingPath Option<String>
+    pendingVersions bool
+    app BackupsApp
+}
+
+struct BackupsWindow implements cells.Handle<BackupsWindow> {
+    native Option<sinty.AppWindow>
+    cell cells.Cell<backupsWindowData>
+
+    fn Clone(self) BackupsWindow { BackupsWindow { native = self.native cell = self.cell.Clone() } }
+
+    fn Same(self, other BackupsWindow) bool { self.cell.Same(other.cell) }
+
+    fn IsNull(self) bool { self.cell.IsNull() }
+
+    fn Id(self) u64 { self.cell.Id() }
+
+    fn base(self) sinty.AppWindow { values.Must(self.native) }
+
+    fn Stack(self) sit.Stack { cells.Read(self.cell, fn(data backupsWindowData) sit.Stack { values.Must(data.stack) }) }
+
+    fn SetStack(self, value sit.Stack) void { self.cell.Edit(fn(&data backupsWindowData) void capture(value) { data.stack = .Some(value) }) }
+
+    fn SetupPage(self) SetupPage { cells.Read(self.cell, fn(data backupsWindowData) SetupPage { data.setupPage.Clone() }) }
+
+    fn SetSetupPage(self, value SetupPage) void { self.cell.Edit(fn(&data backupsWindowData) void capture(value) { data.setupPage = value.Clone() }) }
+
+    fn OverviewPage(self) OverviewPage { cells.Read(self.cell, fn(data backupsWindowData) OverviewPage { data.overviewPage.Clone() }) }
+
+    fn SetOverviewPage(self, value OverviewPage) void { self.cell.Edit(fn(&data backupsWindowData) void capture(value) { data.overviewPage = value.Clone() }) }
+
+    fn ExclusionsPage(self) ExclusionsPage { cells.Read(self.cell, fn(data backupsWindowData) ExclusionsPage { data.exclusionsPage.Clone() }) }
+
+    fn SetExclusionsPage(self, value ExclusionsPage) void { self.cell.Edit(fn(&data backupsWindowData) void capture(value) { data.exclusionsPage = value.Clone() }) }
+
+    fn TimeTravel(self) TimeTravelView { cells.Read(self.cell, fn(data backupsWindowData) TimeTravelView { data.timeTravel.Clone() }) }
+
+    fn SetTimeTravel(self, value TimeTravelView) void { self.cell.Edit(fn(&data backupsWindowData) void capture(value) { data.timeTravel = value.Clone() }) }
+
+    fn UnavailablePage(self) sinty.StatusPage { cells.Read(self.cell, fn(data backupsWindowData) sinty.StatusPage { values.Must(data.unavailablePage) }) }
+
+    fn SetUnavailablePage(self, value sinty.StatusPage) void { self.cell.Edit(fn(&data backupsWindowData) void capture(value) { data.unavailablePage = .Some(value) }) }
+
+    fn BackBubble(self) sit.Button { cells.Read(self.cell, fn(data backupsWindowData) sit.Button { values.Must(data.backBubble) }) }
+
+    fn SetBackBubble(self, value sit.Button) void { self.cell.Edit(fn(&data backupsWindowData) void capture(value) { data.backBubble = .Some(value) }) }
+
+    fn StartBubble(self) sit.Button { cells.Read(self.cell, fn(data backupsWindowData) sit.Button { values.Must(data.startBubble) }) }
+
+    fn SetStartBubble(self, value sit.Button) void { self.cell.Edit(fn(&data backupsWindowData) void capture(value) { data.startBubble = .Some(value) }) }
+
+    fn BrowseBubble(self) sit.Button { cells.Read(self.cell, fn(data backupsWindowData) sit.Button { values.Must(data.browseBubble) }) }
+
+    fn SetBrowseBubble(self, value sit.Button) void { self.cell.Edit(fn(&data backupsWindowData) void capture(value) { data.browseBubble = .Some(value) }) }
+
+    fn BackUpBubble(self) sit.Button { cells.Read(self.cell, fn(data backupsWindowData) sit.Button { values.Must(data.backUpBubble) }) }
+
+    fn SetBackUpBubble(self, value sit.Button) void { self.cell.Edit(fn(&data backupsWindowData) void capture(value) { data.backUpBubble = .Some(value) }) }
+
+    fn StopBubble(self) sit.Button { cells.Read(self.cell, fn(data backupsWindowData) sit.Button { values.Must(data.stopBubble) }) }
+
+    fn SetStopBubble(self, value sit.Button) void { self.cell.Edit(fn(&data backupsWindowData) void capture(value) { data.stopBubble = .Some(value) }) }
+
+    fn BeforeExclusions(self) String { cells.Read(self.cell, fn(data backupsWindowData) String { strings.Copy(data.beforeExclusions) }) }
+
+    fn SetBeforeExclusions(self, value String) void { self.cell.Edit(fn(&data backupsWindowData) void capture(value) { data.beforeExclusions = strings.Copy(value) }) }
+
+    fn WasFullscreen(self) bool { cells.Read(self.cell, fn(data backupsWindowData) bool { data.wasFullscreen }) }
+
+    fn SetWasFullscreen(self, value bool) void { self.cell.Edit(fn(&data backupsWindowData) void capture(value) { data.wasFullscreen = value }) }
+
+    fn PendingPath(self) Option<String> { cells.Read(self.cell, fn(data backupsWindowData) Option<String> { cells.CopyOption(data.pendingPath) }) }
+
+    fn SetPendingPath(self, value Option<String>) void { self.cell.Edit(fn(&data backupsWindowData) void capture(value) { data.pendingPath = cells.CopyOption(value) }) }
+
+    fn PendingVersions(self) bool { cells.Read(self.cell, fn(data backupsWindowData) bool { data.pendingVersions }) }
+
+    fn SetPendingVersions(self, value bool) void { self.cell.Edit(fn(&data backupsWindowData) void capture(value) { data.pendingVersions = value }) }
+
+    fn App(self) BackupsApp { cells.Read(self.cell, fn(data backupsWindowData) BackupsApp { data.app.Clone() }) }
+
+    fn SetApp(self, value BackupsApp) void { self.cell.Edit(fn(&data backupsWindowData) void capture(value) { data.app = value.Clone() }) }
+
+    fn BuildWelcome(self) sit.WidgetRef {
+        const wp = sinty.NewWelcomePage("dev.sinty.backups", "", "")
+        wp.SetTitle(tr("Backups"))
+        wp.SetSubtitle(tr("Automatic backups, restorable from any point in time"))
+        const owner = self.Clone()
+        wp.AddAction("drive-harddisk-usb", tr("Back Up to a Disk"), tr("An external drive that you connect from time to time"), fn() void capture($owner) {
+            owner.StartSetup("disk")
+        })
+        const owner2 = self.Clone()
+        wp.AddAction("folder", tr("Back Up to a Folder"), tr("A folder on another internal disk or partition"), fn() void capture($owner2) {
+            owner2.StartSetup("folder")
+        })
+        const owner3 = self.Clone()
+        wp.AddAction("folder-remote", tr("Back Up to a Network Share"), tr("A shared folder on your network, once connected"), fn() void capture($owner3) {
+            owner3.StartSetup("network")
+        })
+        const owner4 = self.Clone()
+        wp.AddAction("folder-cloud", tr("Back Up to an Online Account"), tr("The files of an account in Settings, Online Accounts"), fn() void capture($owner4) {
+            owner4.StartSetup("cloud")
+        })
+        var otherServices = false
+        for m in engine.PluginRegistryDiscover(engine.PluginKind.Destination).Items() {
+            if m.IdValue() != "cloud" {
+                otherServices = true
+            }
+        }
+        if otherServices {
+            const owner5 = self.Clone()
+            wp.AddAction("application-x-addon", tr("Back Up to Another Service"), tr("A storage service added by a backup plugin"), fn() void capture($owner5) {
+                owner5.StartSetup("remote")
+            })
+        }
+        return wp.Root.AsWidget()
+    }
+
+    fn OnDaemon(self) void {
+        if self.App().Daemon().IsNull() {
+            self.ShowPage("unavailable")
+            return
+        }
+        const daemon = self.App().Daemon()
+        const changed = self.Clone()
+        discard daemon.OnPropertiesChanged(fn() void capture($changed) {
+            changed.SyncBubbles()
+            changed.OverviewPage().RefreshState()
+        })
+        const listed = self.Clone()
+        daemon.OnSnapshotsChanged(fn() void capture($listed) { listed.ReloadOverview() })
+        const failing = self.Clone()
+        daemon.OnFailed(fn() void capture($failing) { failing.OverviewPage().RefreshState() })
+        if self.App().Daemon().Configured() {
+            self.ReloadOverview()
+            self.ShowPage("overview")
+        } else {
+            self.ShowPage("welcome")
+        }
+        if !self.PendingPath().IsNone() || self.PendingVersions() {
+            const p = self.PendingPath()
+            self.SetPendingPath(.None)
+            const v = self.PendingVersions()
+            self.SetPendingVersions(false)
+            self.OpenTimeTravel(p, v)
+        }
+    }
+
+    fn ReloadOverview(self) void {
+        const owner = self.Clone()
+        fibers.Start(fn() void capture($owner) { owner.OverviewPage().Reload() })
+    }
+
+    /// Tells whether a native window is this one.
+    fn Shows(self, window sit.Window) bool {
+        if self.IsNull() return false
+        const id = window.Id()
+        const mine = self.base().Window.Id()
+        id.Slot == mine.Slot && id.Generation == mine.Generation
+    }
+
+    fn NativeWindow(self) Option<sit.Window> {
+        if self.IsNull() return .None
+        .Some(self.base().Window)
+    }
+
+    fn StartSetup(self, kind String) void {
+        const owner = self.Clone()
+        const kind2 = strings.Copy(kind)
+        fibers.Start(fn() void capture($owner, $kind2) {
+            owner.SetupPage().BeginSetup(kind2)
+        })
+        self.ShowPage("setup")
+    }
+
+    fn OpenExclusions(self, from String) void {
+        self.SetBeforeExclusions(strings.Copy(from))
+        self.ExclusionsPage().Load()
+        self.ShowPage("exclusions")
+    }
+
+    fn ShowPage(self, name String) void {
+        if name == "overview" {
+            self.ReloadOverview()
+        }
+        self.Stack().SetVisibleChildName(name)
+        self.SyncBubbles()
+    }
+
+    fn GoBack(self) void {
+        const page = self.Stack().GetVisibleChildName()
+        if page == "exclusions" {
+            if self.BeforeExclusions() == "setup" {
+                self.SetupPage().RefreshExclusions()
+            } else {
+                self.ReloadOverview()
+            }
+            self.ShowPage(self.BeforeExclusions())
+        } else {
+            if page == "setup" {
+                self.ShowPage("welcome")
+            } else {
+                if page == "welcome" && !self.App().Daemon().IsNull() && self.App().Daemon().Configured() {
+                    self.ShowPage("overview")
+                }
+            }
+        }
+    }
+
+    fn SyncBubbles(self) void {
+        const found = self.Stack().GetVisibleChildName()
+        const page = strings.Copy(found)
+        const configured = !self.App().Daemon().IsNull() && self.App().Daemon().Configured()
+        const stateValue = self.App().Daemon().State() if !self.App().Daemon().IsNull() else ""
+        const busy = stateValue == "backing-up" || stateValue == "restoring" || stateValue == "verifying"
+        self.BackBubble().SetVisible(page == "setup" || page == "exclusions" || page == "welcome" && configured)
+        self.StartBubble().SetVisible(page == "setup")
+        self.StartBubble().SetSensitive(self.SetupPage().CanCommit())
+        self.BrowseBubble().SetVisible(page == "overview")
+        self.BackUpBubble().SetVisible(page == "overview" && stateValue != "backing-up")
+        self.BackUpBubble().SetSensitive(!busy)
+        self.StopBubble().SetVisible(page == "overview" && stateValue == "backing-up")
+        self.base().EnableCommand("browse", configured)
+        self.base().EnableCommand("back-up-now", configured && !busy)
+        self.base().EnableCommand("verify", configured && !busy)
+    }
+
+    fn BackUpNow(self) void {
+        if self.App().Daemon().IsNull() return
+        const owner = self.Clone()
+        fibers.Start(fn() void capture($owner) {
+            match owner.App().Daemon().BackUpNow() {
+                Ok(_): {}
+                Err(fault): owner.App().ShowToast(ErrorText(fault))
+            }
+        })
+    }
+
+    fn StopBackup(self) void {
+        const owner = self.Clone()
+        fibers.Start(fn() void capture($owner) {
+            match owner.App().Daemon().Cancel() {
+                Ok(_): {}
+                Err(fault): values.Warn("Backups: " + ErrorText(fault))
+            }
+        })
+    }
+
+    fn OpenTimeTravel(self, path Option<String>, versions bool) void {
+        const path2 = values.NewVar<Option<String>>(cells.CopyOption(path), fn(value Option<String>) Option<String> { cells.CopyOption(value) })
+        const versions2 = values.NewFlagVar(versions)
+        if self.App().Daemon().IsNull() {
+            self.SetPendingPath(path2.Get())
+            self.SetPendingVersions(versions2.Get())
+            return
+        }
+        if !self.App().Daemon().Configured() {
+            self.base().AddLiveToast(sinty.NewLiveToast(tr("Set up backups first to browse them")))
+            self.ShowPage("welcome")
+            return
+        }
+        if !path2.Get().IsNone() && strings.StartsWith(cells.OrEmpty(path2.Get()), cells.CharText(1)) {
+            self.base().AddLiveToast(sinty.NewLiveToast(tr("Only files in your home folder are backed up")))
+            path2.Set(.None)
+            versions2.Set(false)
+        }
+        if !self.TimeTravel().IsNull() {
+            const owner = self.Clone()
+            const path22 = path2.Clone()
+            const versions22 = versions2.Clone()
+            fibers.Start(fn() void capture($owner, $path22, $versions22) {
+                owner.TimeTravel().OpenAt(cells.Or(path22.Get(), ""), versions22.Get())
+            })
+            return
+        }
+        const folder = values.NewTextVar(cells.Or(path2.Get(), ""))
+        const selectValue = values.NewVar<Option<String>>(.None, fn(value Option<String>) Option<String> { cells.CopyOption(value) })
+        if !path2.Get().IsNone() && !cells.IsText(path2.Get(), "") {
+            const f = platform.FileForPath(values.JoinPath([values.HomeDirectory(), cells.OrEmpty(path2.Get())]))
+            if versions2.Get() || platform.QueryFileKind(f, false) != platform.FileKind.Directory {
+                folder.Set(values.DirectoryName(cells.OrEmpty(path2.Get())) if strings.Contains(cells.OrEmpty(path2.Get()), "/") else "")
+                selectValue.Set(.Some(values.BaseName(cells.OrEmpty(path2.Get()))))
+            }
+        }
+        self.SetTimeTravel(NewTimeTravelView(self.App(), self))
+        const owner = self.Clone()
+        discard self.TimeTravel().OnExitRequested(fn() void capture($owner) {
+            owner.CloseTimeTravel()
+        })
+        const owner2 = self.Clone()
+        discard self.TimeTravel().OnToast(fn(t sinty.LiveToast) void capture($owner2) {
+            owner2.base().AddLiveToast(t)
+        })
+        discard self.Stack().AddNamed(self.TimeTravel().base, "timetravel")
+        self.SetWasFullscreen(self.base().Window.IsFullscreen())
+        self.base().Window.AddCssClass("time-travel-mode")
+        self.Stack().SetVisibleChildName("timetravel")
+        self.SyncBubbles()
+        self.SetBubblesVisible(false)
+        const owner3 = self.Clone()
+        const folder2 = folder.Clone()
+        const selectValue2 = selectValue.Clone()
+        const versions22 = versions2.Clone()
+        fibers.Start(fn() void capture($owner3, $folder2, $selectValue2, $versions22) {
+            owner3.TimeTravel().Start(folder2.Get(), selectValue2.Get(), versions22.Get())
+        })
+    }
+
+    fn SaveMigration(self) appcore.Variant {
+        const d = appcore.NewVariantDict(appcore.NoVariant())
+        const found = self.Stack().GetVisibleChildName()
+        const page = strings.Copy(found)
+        d.InsertValue("page", appcore.VariantString(page))
+        d.InsertValue("from", appcore.VariantString(self.BeforeExclusions()))
+        d.InsertValue("setup", appcore.VariantString(self.SetupPage().SetupKind()))
+        if page == "timetravel" && !self.TimeTravel().IsNull() {
+            d.InsertValue("time-travel", self.TimeTravel().SaveMigration())
+        }
+        return d.End()
+    }
+
+    fn RestoreMigration(self, data appcore.Variant) void {
+        self.App().WaitForDaemon()
+        const d = appcore.NewVariantDict(data)
+        const page = d.LookupValue("page", "s").GetString()
+        if page == "setup" {
+            self.StartSetup(d.LookupValue("setup", "s").GetString())
+        } else {
+            if page == "exclusions" {
+                self.OpenExclusions(d.LookupValue("from", "s").GetString())
+            } else {
+                if page == "welcome" && !self.App().Daemon().IsNull() && self.App().Daemon().Configured() {
+                    self.ShowPage("welcome")
+                } else {
+                    if page == "timetravel" {
+                        const tt = appcore.NewVariantDict(d.LookupValue("time-travel", "a{sv}"))
+                        const path = tt.LookupValue("path", "s").GetString()
+                        self.OpenTimeTravel(.None if path == "" else .Some(strings.Copy(path)), tt.LookupValue("versions", "b").GetBoolean())
+                        if self.TimeTravel().IsNull() return
+                        const viewValue = self.TimeTravel()
+                        viewValue.Resume(tt.End())
+                        viewValue.WaitStarted()
+                    }
+                }
+            }
+        }
+    }
+
+    fn SetBubblesVisible(self, shown bool) void {
+        const items = cells.NewList<sit.Button>(fn(value sit.Button) sit.Button { value }, fn(left sit.Button, right sit.Button) bool { false })
+        items.Add(self.BackBubble())
+        items.Add(self.StartBubble())
+        items.Add(self.BrowseBubble())
+        items.Add(self.BackUpBubble())
+        items.Add(self.StopBubble())
+        for b in items.Items() {
+            if !shown {
+                b.SetVisible(false)
+            }
+        }
+        if shown {
+            self.SyncBubbles()
+        }
+    }
+
+    fn CloseTimeTravel(self) void {
+        if self.TimeTravel().IsNull() return
+        const leaving = self.TimeTravel()
+        self.SetTimeTravel(NoTimeTravelView())
+        leaving.Shutdown()
+        self.base().Window.RemoveCssClass("time-travel-mode")
+        if !self.WasFullscreen() && self.base().Window.IsFullscreen() {
+            self.base().Window.Unfullscreen()
+        }
+        self.ShowPage("overview" if !self.App().Daemon().IsNull() && self.App().Daemon().Configured() else "welcome")
+        self.SetBubblesVisible(true)
+        const owner = self.Clone()
+        const leaving2 = leaving.Clone()
+        discard sit.AddTimeout(0, values.AddU32(sinty.DurationMs(sinty.Duration.Page), 50), fn() bool capture($owner, $leaving2) {
+            owner.Stack().Remove(leaving2.base)
+            return false
+        })
+    }
+}
+
+fn NoBackupsWindow() BackupsWindow { BackupsWindow { native = .None cell = cells.NullCell<backupsWindowData>() } }
+
+fn backupsWindowFields() backupsWindowData {
+
+    backupsWindowData {
+        stack = .None
+        setupPage = NoSetupPage()
+        overviewPage = NoOverviewPage()
+        exclusionsPage = NoExclusionsPage()
+        timeTravel = NoTimeTravelView()
+        unavailablePage = .None
+        backBubble = .None
+        startBubble = .None
+        browseBubble = .None
+        backUpBubble = .None
+        stopBubble = .None
+        beforeExclusions = "overview"
+        wasFullscreen = false
+        pendingPath = .None
+        pendingVersions = false
+        app = NoBackupsApp()
+    }
+}
+
+fn freshBackupsWindow(app BackupsApp) BackupsWindow {
+    const base = app.Host().NewWindow(tr("Backups"), 920, 680)
+    BackupsWindow { native = .Some(base) cell = cells.NewCell(backupsWindowFields()) }
+}
+
+fn NewBackupsWindow(app BackupsApp) BackupsWindow {
+    const made = freshBackupsWindow(app)
+    made.SetApp(app.Clone())
+    made.base().Window.AddCssClass("backups-window")
+    made.SetStack(sit.NewStack())
+    made.Stack().SetTransitionType(sit.StackTransitionType.Crossfade)
+    made.Stack().SetTransitionDuration(sinty.DurationMs(sinty.Duration.Medium))
+    made.Stack().AddCssClass("backups-pages")
+    const loading = sit.NewSpinner()
+    loading.SetSpinning(true)
+    loading.SetHalign(sit.Align.Center)
+    loading.SetValign(sit.Align.Center)
+    loading.SetSizeRequest(32, 32)
+    discard made.Stack().AddNamed(loading, "loading")
+    discard made.Stack().AddNamed(made.BuildWelcome(), "welcome")
+    made.SetSetupPage(NewSetupPage(app))
+    const owner = made.Clone()
+    discard made.SetupPage().OnFinished(fn() void capture($owner) {
+        owner.ShowPage("overview")
+    })
+    const owner2 = made.Clone()
+    discard made.SetupPage().OnExclusionsRequested(fn() void capture($owner2) {
+        owner2.OpenExclusions("setup")
+    })
+    discard made.Stack().AddNamed(made.SetupPage().base(), "setup")
+    made.SetOverviewPage(NewOverviewPage(app))
+    const owner3 = made.Clone()
+    discard made.OverviewPage().OnBrowseRequested(fn() void capture($owner3) {
+        owner3.OpenTimeTravel(.None, false)
+    })
+    const owner4 = made.Clone()
+    discard made.OverviewPage().OnExclusionsRequested(fn() void capture($owner4) {
+        owner4.OpenExclusions("overview")
+    })
+    const owner5 = made.Clone()
+    discard made.OverviewPage().OnChangeDestination(fn() void capture($owner5) {
+        owner5.ShowPage("welcome")
+    })
+    const owner6 = made.Clone()
+    discard made.OverviewPage().OnToast(fn(t sinty.LiveToast) void capture($owner6) {
+        owner6.base().AddLiveToast(t)
+    })
+    discard made.Stack().AddNamed(made.OverviewPage().base(), "overview")
+    made.SetExclusionsPage(NewExclusionsPage(app))
+    discard made.Stack().AddNamed(made.ExclusionsPage().base(), "exclusions")
+    made.SetUnavailablePage(sinty.NewStatusPage("", "", ""))
+    made.UnavailablePage().SetIconName("dev.sinty.backups")
+    made.UnavailablePage().SetTitle(tr("Backups Cannot Start"))
+    made.UnavailablePage().SetDescription(tr("Backup service missing or not responding. Reinstall Backups or contact the administrator."))
+    discard made.Stack().AddNamed(made.UnavailablePage().Root, "unavailable")
+    made.base().SetContent(made.Stack())
+    const owner7 = made.Clone()
+    made.SetBackBubble(made.base().AddBubbleIcon("go-previous-symbolic", tr("Back"), fn() void capture($owner7) {
+        owner7.GoBack()
+    }))
+    const owner8 = made.Clone()
+    made.SetBrowseBubble(made.base().AddBubbleIcon("document-open-recent-symbolic", tr("Browse Backups (Ctrl+T)"), fn() void capture($owner8) {
+        owner8.OpenTimeTravel(.None, false)
+    }))
+    const emitter = app.Host().Emitter()
+    const stopping = made.Clone()
+    made.SetStopBubble(made.base().AddBubbleText(tr("Stop"), emitter, 0))
+    discard made.StopBubble().OnClicked(fn() void capture($stopping) { stopping.StopBackup() })
+    const saving = made.Clone()
+    made.SetBackUpBubble(made.base().AddBubbleSuggested(tr("Back Up Now"), emitter, 0))
+    discard made.BackUpBubble().OnClicked(fn() void capture($saving) { saving.BackUpNow() })
+    const starting = made.Clone()
+    made.SetStartBubble(made.base().AddBubbleSuggested(tr("Start Backups"), emitter, 0))
+    discard made.StartBubble().OnClicked(fn() void capture($starting) {
+        const page = starting.SetupPage()
+        fibers.Start(fn() void capture($page) { page.Commit() })
+    })
+    const first = made.Clone()
+    made.base().AddCommand("back-up-now", fn() void capture($first) { first.BackUpNow() })
+    const second = made.Clone()
+    made.base().AddCommand("browse", fn() void capture($second) { second.OpenTimeTravel(.None, false) })
+    const third = made.Clone()
+    made.base().AddCommand("verify", fn() void capture($third) {
+        const page = third.OverviewPage()
+        fibers.Start(fn() void capture($page) { page.Verify() })
+    })
+    const fourth = made.Clone()
+    made.base().AddCommand("change-destination", fn() void capture($fourth) { fourth.ShowPage("welcome") })
+    const fifth = made.Clone()
+    made.base().AddCommand("close", fn() void capture($fifth) { fifth.base().Window.Close() })
+    const owner9 = made.Clone()
+    discard made.Stack().OnNotify("visible-child-name", fn() void capture($owner9) {
+        owner9.SyncBubbles()
+    })
+    const owner10 = made.Clone()
+    discard made.SetupPage().OnCanCommit(fn() void capture($owner10) {
+        owner10.SyncBubbles()
+    })
+    made.ShowPage("loading")
+    if !app.Daemon().IsNull() {
+        made.OnDaemon()
+    } else {
+        const owner11 = made.Clone()
+        discard app.OnDaemonReady(fn() void capture($owner11) { owner11.OnDaemon() })
+    }
+    const owner11 = made.Clone()
+    discard made.base().Window.OnCloseRequest(fn() bool capture($owner11) {
+        if !owner11.TimeTravel().IsNull() {
+            owner11.TimeTravel().Shutdown()
+        }
+        return false
+    })
+    made
+}

@@ -82,7 +82,10 @@ struct PowerSource implements cells.Handle<PowerSource> {
         dirs.Add(engine.SystemConfigFolder())
         for dir in dirs.Items() {
             const kept = platform.NewKeyFile()
-            if kept.LoadFromFile(values.JoinPath([dir, "singularity", "power.conf"]), 0).IsErr() continue
+            match kept.LoadFromFile(values.JoinPath([dir, "singularity", "power.conf"]), 0) {
+                Ok(_): {}
+                Err(_): { continue }
+            }
             if !kept.HasKey("Battery", "SysfsPath") return
             const path = kept.GetString("Battery", "SysfsPath") else { return }
             self.cell.Edit(fn(&data powerSourceData) void capture(path) { data.sysfs = cells.Strip(path) })
@@ -176,6 +179,13 @@ fn cachedIn(proxy Option<sinty.BusProxy>, name String) Option<sinty.Variant> {
     }
 }
 
+fn copyProxy(made Result<sinty.BusProxy, String>) Result<sinty.BusProxy, String> {
+    match made {
+        Ok(proxy): .Ok(proxy)
+        Err(problem): .Err(strings.Copy(problem))
+    }
+}
+
 fn openProxy(path String, iface String) Option<sinty.BusProxy> {
     const opened = fibers.Await<Result<sinty.BusProxy, String>>(
         fn(given fibers.Answer<Result<sinty.BusProxy, String>>) void capture(path, iface) {
@@ -186,7 +196,7 @@ fn openProxy(path String, iface String) Option<sinty.BusProxy> {
                 upowerName(),
                 path,
                 iface,
-                fn($made Result<sinty.BusProxy, String>) void capture($back) { back.Give($made) }
+                fn(made Result<sinty.BusProxy, String>) void capture($back) { back.Give(copyProxy(made)) }
             )
         }
     )

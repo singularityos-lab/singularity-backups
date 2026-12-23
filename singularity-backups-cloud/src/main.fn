@@ -4,6 +4,7 @@ import backups.engine as engine
 import sinty
 import sinty.cells
 import sinty.cloud
+import sinty.collections as col
 import sinty.fibers
 import sinty.i18n
 import sinty.jsondoc
@@ -98,10 +99,10 @@ fn describe(account sinty.Account) Option<jsondoc.Object> {
 fn listTargets() i32 {
     const list = jsondoc.NewArray()
     if loadAccounts() {
-        var accounts = sinty.AccountsManagerDefault().GetAccountsFor(sinty.AccountsCapability.Files)
+        const accounts = sinty.AccountsManagerDefault().GetAccountsFor(sinty.AccountsCapability.Files)
         var index = 0
         while index < accounts.Len() {
-            const account = accounts.At(index, fn(found sinty.Account) sinty.Account { found.Clone() }) else { break }
+            const account = col.At(accounts, index)
             index += 1
             const described = describe(account) else { continue }
             list.AddObjectElement(described)
@@ -142,7 +143,7 @@ struct cloudDestination {
         const table = entryTable()
         const listed = self.drive.List(id, streams.NoCancellable()) else fault { return .Err(fault) }
         for entry in listed.Items() { table.Set(entry.Name(), entry.Clone()) }
-        self.children.Set(id, table.Clone())
+        self.children.Set(strings.Copy(id), table.Clone())
         .Ok(table)
     }
 
@@ -162,7 +163,7 @@ struct cloudDestination {
         if found.IsNull() || !found.IsFolder() {
             if !create return .Ok(cloud.NoCloudEntry())
             const made = self.drive.CreateFolder(parent.IdValue(), name, streams.NoCancellable()) else fault { return .Err(fault) }
-            entries.Set(name, made.Clone())
+            entries.Set(strings.Copy(name), made.Clone())
             self.children.Set(made.IdValue(), entryTable())
             found = made
         }
@@ -219,7 +220,7 @@ struct cloudDestination {
         )
         const entry = uploaded else fault { return .Err(fault) }
         const entries = self.entriesIn(folder) else fault { return .Err(fault) }
-        entries.Set(name, entry)
+        entries.Set(strings.Copy(name), entry.Clone())
         answer(done())
         .Ok
     }
@@ -306,10 +307,13 @@ struct cloudDestination {
             fail("failed", "invalid key")
             return
         }
-        self.work(request.GetStringMemberWithDefault("op", ""), key, request) else fault {
-            const code = codeFor(fault)
-            if code != "not-found" { self.forget() }
-            fail(code, fault.Message)
+        match self.work(request.GetStringMemberWithDefault("op", ""), key, request) {
+            Ok: {}
+            Err(fault): {
+                const code = codeFor(fault)
+                if code != "not-found" { self.forget() }
+                fail(code, fault.Message)
+            }
         }
     }
 }

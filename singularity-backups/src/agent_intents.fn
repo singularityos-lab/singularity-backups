@@ -1,0 +1,355 @@
+package main
+
+import sinty
+import sinty.appcore
+import sinty.cells
+import sinty.fibers
+import sinty.jsondoc
+import sinty.platform
+import sinty.values
+import std.text as strings
+
+fn BackupsIntentsValueNode(v appcore.Variant) jsondoc.Node {
+    if v.IsOfType("v") return BackupsIntentsValueNode(v.GetVariant())
+    if v.IsOfType("as") {
+        const list = jsondoc.NewArray()
+        for item in v.GetStrv().Items() { list.AddStringElement(item) }
+        var held = jsondoc.NewNode(jsondoc.NodeType.Array)
+        held.SetArray(list)
+        return held
+    }
+    var n = jsondoc.NewNode(jsondoc.NodeType.Value)
+    if v.IsOfType("s") {
+        n.SetString(v.GetString())
+        return n
+    }
+    if v.IsOfType("ay") {
+        n.SetString(cells.OrEmpty(PlainText(v)))
+        return n
+    }
+    if v.IsOfType("b") {
+        n.SetBoolean(v.GetBoolean())
+        return n
+    }
+    if v.IsOfType("x") {
+        n.SetInt(v.GetInt64())
+        return n
+    }
+    if v.IsOfType("t") {
+        n.SetInt(values.LongOfU64(v.GetUint64()))
+        return n
+    }
+    if v.IsOfType("i") {
+        n.SetInt(i64.From(v.GetInt32()))
+        return n
+    }
+    if v.IsOfType("u") {
+        n.SetInt(i64.From(v.GetUint32()))
+        return n
+    }
+    if v.IsOfType("d") {
+        n.SetDouble(v.GetDouble())
+        return n
+    }
+    n.SetString(v.Print(false))
+    n
+}
+
+fn BackupsIntentsTable(t cells.Map<String, appcore.Variant>) jsondoc.Object {
+    const o = jsondoc.NewObject()
+    for key in t.Keys().Items() { o.SetMember(key, BackupsIntentsValueNode(t.At(key))) }
+    if o.HasMember("created") {
+        o.SetStringMember("when", platform.DateTimeFromUnixLocal(o.GetIntMember("created")).Format("%Y-%m-%d %H:%M"))
+    }
+    if o.HasMember("mtime") {
+        o.SetStringMember("modified", platform.DateTimeFromUnixLocal(o.GetIntMember("mtime")).Format("%Y-%m-%d %H:%M"))
+    }
+    return o
+}
+
+fn BackupsIntentsTables(list cells.List<cells.Map<String, appcore.Variant>>) jsondoc.Node {
+    const a = jsondoc.NewArray()
+    for t in list.Items() {
+        a.AddObjectElement(BackupsIntentsTable(t))
+    }
+    var n = jsondoc.NewNode(jsondoc.NodeType.Array)
+    n.SetArray(a)
+    return n
+}
+
+fn BackupsIntentsObject(o jsondoc.Object) jsondoc.Node {
+    var n = jsondoc.NewNode(jsondoc.NodeType.Object)
+    n.SetObject(o)
+    return n
+}
+
+fn BackupsIntentsText(args jsondoc.Object, key String) String {
+    return cells.Strip(args.GetStringMember(key)) if args.HasMember(key) else ""
+}
+
+fn BackupsIntentsHomeRelative(path String) String {
+    const home = values.HomeDirectory()
+    var p = cells.Strip(path)
+    if strings.StartsWith(p, "~/") {
+        p = cells.Substring(p, 2, -1)
+    } else {
+        if p == "~" || p == home {
+            p = ""
+        } else {
+            if strings.StartsWith(p, home + "/") {
+                p = cells.Substring(p, cells.Length(home) + 1, -1)
+            }
+        }
+    }
+    while strings.StartsWith(p, "/") {
+        p = cells.Substring(p, 1, -1)
+    }
+    return p
+}
+
+fn BackupsIntentsDaemonOf(app BackupsApp) Result<DaemonProxy, values.Fault> {
+    app.WaitForDaemon()
+    if app.Daemon().IsNull() return .Err(values.NewFault("GLib.IOError.NOT_FOUND", "the backup service is not running"))
+    .Ok(app.Daemon())
+}
+
+fn BackupsIntentsSnapshotOf(d DaemonProxy, args jsondoc.Object) Result<String, values.Fault> {
+    const id = BackupsIntentsText(args, "snapshot")
+    const list = d.ListSnapshots() else fault { return .Err(fault) }
+    if list.Size() == 0 {
+        return .Err(values.NewFault("GLib.IOError.NOT_FOUND", "there are no backups yet"))
+    }
+    if id == "" || id == "latest" return .Ok(GetStr(list.At(list.Size() - 1), "id", ""))
+    for s in list.Items() {
+        if GetStr(s, "id", "") == id return .Ok(strings.Copy(id))
+    }
+    return .Err(values.NewFault("GLib.IOError.NOT_FOUND", "no backup " + id + "; see backups_list"))
+}
+
+fn BackupsIntentsWork(name String, d DaemonProxy, args jsondoc.Object) Result<jsondoc.Node, values.Fault> {
+    if name == "backups_status" {
+        return BackupsIntentsStatus(d, args)
+    }
+    if name == "backups_list" {
+        return BackupsIntentsList(d, args)
+    }
+    if name == "backups_browse" {
+        return BackupsIntentsBrowse(d, args)
+    }
+    if name == "backups_versions" {
+        return BackupsIntentsVersions(d, args)
+    }
+    if name == "backups_back_up_now" {
+        return BackupsIntentsBackUp(d, args)
+    }
+    if name == "backups_cancel" {
+        return BackupsIntentsCancel(d, args)
+    }
+    if name == "backups_restore" {
+        return BackupsIntentsRestore(d, args)
+    }
+    if name == "backups_verify" {
+        return BackupsIntentsVerify(d, args)
+    }
+    if name == "backups_delete" {
+        return BackupsIntentsRemove(d, args)
+    }
+    if name == "backups_destinations" {
+        return BackupsIntentsDestinations(d, args)
+    }
+    BackupsIntentsSetDestination(d, args)
+}
+
+/// Runs one intent and answers it. Runs inside a fiber.
+fn BackupsIntentsRun(app BackupsApp, name String, call sinty.AgentCall) void {
+    app.Hold()
+    match backupsIntentsAnswer(app, name, call) {
+        Ok(node): { sinty.ReplyIntent(call, jsondoc.ToString(node, false)) }
+        Err(fault): { sinty.FailIntentWithCode(call, 0, ErrorText(fault)) }
+    }
+    app.Release()
+}
+
+fn backupsIntentsAnswer(app BackupsApp, name String, call sinty.AgentCall) Result<jsondoc.Node, values.Fault> {
+    const daemon = BackupsIntentsDaemonOf(app) else fault { return .Err(fault) }
+    BackupsIntentsWork(name, daemon, intentArguments(call))
+}
+
+fn intentArguments(call sinty.AgentCall) jsondoc.Object {
+    const root = jsondoc.FromText(call.Arguments) else { return jsondoc.NewObject() }
+    root.GetObject()
+}
+
+fn BackupsIntentsStatus(d DaemonProxy, args jsondoc.Object) Result<jsondoc.Node, values.Fault> {
+    const kept = d.GetStatus() else fault { return .Err(fault) }
+    const o = BackupsIntentsTable(kept)
+    o.SetStringMember("state", d.State())
+    o.SetBooleanMember("configured", d.Configured())
+    o.SetStringMember("destination", d.DestinationName())
+    if d.State() == "running" || d.State() == "restoring" {
+        o.SetDoubleMember("progress", d.Fraction())
+        o.SetStringMember("phase", d.Phase())
+        o.SetStringMember("item", d.CurrentItem())
+    }
+    if d.LastBackup() > 0 {
+        o.SetStringMember("last_backup", platform.DateTimeFromUnixLocal(d.LastBackup()).Format("%Y-%m-%d %H:%M"))
+    }
+    if d.NextBackup() > 0 {
+        o.SetStringMember("next_backup", platform.DateTimeFromUnixLocal(d.NextBackup()).Format("%Y-%m-%d %H:%M"))
+    }
+    if d.LastError() != "" {
+        o.SetStringMember("last_error", d.LastError())
+    }
+    return .Ok(BackupsIntentsObject(o))
+}
+
+fn BackupsIntentsList(d DaemonProxy, args jsondoc.Object) Result<jsondoc.Node, values.Fault> {
+    const list = d.ListSnapshots() else fault { return .Err(fault) }
+    .Ok(BackupsIntentsTables(list))
+}
+
+fn BackupsIntentsBrowse(d DaemonProxy, args jsondoc.Object) Result<jsondoc.Node, values.Fault> {
+    const snap = BackupsIntentsSnapshotOf(d, args) else fault { return .Err(fault) }
+    const list = d.ListDirectory(snap, BackupsIntentsHomeRelative(BackupsIntentsText(args, "path"))) else fault { return .Err(fault) }
+    .Ok(BackupsIntentsTables(list))
+}
+
+fn BackupsIntentsVersions(d DaemonProxy, args jsondoc.Object) Result<jsondoc.Node, values.Fault> {
+    const p = BackupsIntentsHomeRelative(BackupsIntentsText(args, "path"))
+    if p == "" {
+        return .Err(values.NewFault("GLib.IOError.INVALID_ARGUMENT", "give the path of a file in the home folder"))
+    }
+    const list = d.Versions(p) else fault { return .Err(fault) }
+    .Ok(BackupsIntentsTables(list))
+}
+
+fn BackupsIntentsBackUp(d DaemonProxy, args jsondoc.Object) Result<jsondoc.Node, values.Fault> {
+    if !d.Configured() {
+        return .Err(values.NewFault("GLib.IOError.NOT_INITIALIZED", "backups have no destination yet; see backups_destinations"))
+    }
+    if d.State() == "running" {
+        const n = BackupsIntentsStatus(d, args) else fault { return .Err(fault) }
+        n.GetObject().SetBooleanMember("already_running", true)
+        return .Ok(n)
+    }
+    const before = d.LastBackup()
+    const errorBefore = d.LastError()
+    const asked = d.BackUpNow() else fault { return .Err(fault) }
+    discard asked
+    var i = 0
+    while i < 100 && d.State() != "running" && d.LastBackup() == before && d.LastError() == errorBefore {
+        fibers.Sleep(100)
+        i += 1
+    }
+    BackupsIntentsStatus(d, args)
+}
+
+fn BackupsIntentsCancel(d DaemonProxy, args jsondoc.Object) Result<jsondoc.Node, values.Fault> {
+    if d.State() != "running" {
+        return .Err(values.NewFault("GLib.IOError.INVALID_ARGUMENT", "no backup is running"))
+    }
+    const asked = d.Cancel() else fault { return .Err(fault) }
+    discard asked
+    BackupsIntentsStatus(d, args)
+}
+
+fn BackupsIntentsRestore(d DaemonProxy, args jsondoc.Object) Result<jsondoc.Node, values.Fault> {
+    const snap = BackupsIntentsSnapshotOf(d, args) else fault { return .Err(fault) }
+    const paths = cells.Texts()
+    if args.HasMember("paths") {
+        for item in args.GetArrayMember("paths").GetElements().Items() { paths.Add(BackupsIntentsHomeRelative(item.Text())) }
+    }
+    if paths.Size() == 0 {
+        return .Err(values.NewFault("GLib.IOError.INVALID_ARGUMENT", "give the paths to bring back"))
+    }
+    var policy = BackupsIntentsText(args, "if_exists")
+    if policy == "" {
+        policy = "keep_both"
+    }
+    if policy != "keep_both" && policy != "replace" && policy != "skip" {
+        return .Err(values.NewFault("GLib.IOError.INVALID_ARGUMENT", "if_exists is keep_both, replace or skip"))
+    }
+    const target = BackupsIntentsText(args, "to")
+    const chosen = "keep-both" if policy == "keep_both" else strings.Copy(policy)
+    const done = d.Restore(snap, paths, target, chosen) else fault { return .Err(fault) }
+    const o = jsondoc.NewObject()
+    o.SetStringMember("snapshot", snap)
+    const a = jsondoc.NewArray()
+    for p in done.Items() {
+        a.AddStringElement(p)
+    }
+    o.SetArrayMember("restored", a)
+    return .Ok(BackupsIntentsObject(o))
+}
+
+fn BackupsIntentsVerify(d DaemonProxy, args jsondoc.Object) Result<jsondoc.Node, values.Fault> {
+    const snap = BackupsIntentsSnapshotOf(d, args) else fault { return .Err(fault) }
+    const checked = d.Verify(snap) else fault { return .Err(fault) }
+    const o = BackupsIntentsTable(checked)
+    o.SetStringMember("snapshot", snap)
+    return .Ok(BackupsIntentsObject(o))
+}
+
+fn BackupsIntentsRemove(d DaemonProxy, args jsondoc.Object) Result<jsondoc.Node, values.Fault> {
+    const id = BackupsIntentsText(args, "snapshot")
+    if id == "" || id == "latest" {
+        return .Err(values.NewFault("GLib.IOError.INVALID_ARGUMENT", "give the exact id of the backup to delete"))
+    }
+    const snap = BackupsIntentsSnapshotOf(d, args) else fault { return .Err(fault) }
+    const deleted = d.DeleteSnapshot(snap) else fault { return .Err(fault) }
+    discard deleted
+    const list = d.ListSnapshots() else fault { return .Err(fault) }
+    .Ok(BackupsIntentsTables(list))
+}
+
+fn BackupsIntentsDestinations(d DaemonProxy, args jsondoc.Object) Result<jsondoc.Node, values.Fault> {
+    const list = d.ListDestinations() else fault { return .Err(fault) }
+    .Ok(BackupsIntentsTables(list))
+}
+
+fn BackupsIntentsSetDestination(d DaemonProxy, args jsondoc.Object) Result<jsondoc.Node, values.Fault> {
+    const kind = BackupsIntentsText(args, "kind")
+    const target = BackupsIntentsText(args, "target")
+    if kind != "disk" && kind != "folder" {
+        return .Err(values.NewFault("GLib.IOError.INVALID_ARGUMENT", "kind is disk or folder"))
+    }
+    if target == "" {
+        return .Err(values.NewFault("GLib.IOError.INVALID_ARGUMENT", "give the disk id or the folder path from backups_destinations"))
+    }
+    const name = BackupsIntentsText(args, "name") if BackupsIntentsText(args, "name") != "" else values.BaseName(target)
+    const encrypted = args.HasMember("encrypted") && args.GetBooleanMember("encrypted")
+    const chosen = d.SetDestination(kind, target, name, encrypted) else fault { return .Err(fault) }
+    const o = BackupsIntentsTable(chosen)
+    o.SetStringMember("destination", d.DestinationName())
+    if o.HasMember("snapshots") && o.GetIntMember("snapshots") == 0 {
+        o.SetStringMember("note", "the folder held no backups, so a first one started on its own; follow it with backups_status")
+    }
+    return .Ok(BackupsIntentsObject(o))
+}
+
+fn BackupsIntentsAdd(host sinty.AppHost, app BackupsApp, name String, desc String, schema String, risk sinty.IntentRisk) void {
+    const owner = app.Clone()
+    const wanted = strings.Copy(name)
+    host.AddIntent(name, desc, schema, risk, fn(call sinty.AgentCall) void capture($owner, $wanted) {
+        const kept = sinty.KeepAgentCall(call)
+        const running = owner.Clone()
+        const intent = strings.Copy(wanted)
+        fibers.Start(fn() void capture($kept, $running, $intent) { BackupsIntentsRun(running, intent, kept) })
+    })
+}
+
+fn BackupsIntentsInstall(host sinty.AppHost, app BackupsApp) void {
+    const none = "{\"type\":\"object\",\"properties\":{}}"
+    const snap = "{\"type\":\"object\",\"properties\":{\"snapshot\":{\"type\":\"string\"}}}"
+    BackupsIntentsAdd(host, app, "backups_status", "Where backups go, whether one is running and how far, the last and next backup, space used and free, and any error.", none, sinty.IntentRisk.Read)
+    BackupsIntentsAdd(host, app, "backups_list", "Every backup kept, oldest first: id, when, how many files and bytes, what changed.", none, sinty.IntentRisk.Read)
+    BackupsIntentsAdd(host, app, "backups_browse", "The files and folders of a folder as they were in a backup (latest when snapshot is omitted). path is relative to the home folder; empty is the home folder itself.", "{\"type\":\"object\",\"properties\":{\"snapshot\":{\"type\":\"string\"},\"path\":{\"type\":\"string\"}}}", sinty.IntentRisk.Read)
+    BackupsIntentsAdd(host, app, "backups_versions", "Every different version of a file kept in the backups, with the backup that holds it.", "{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\"}},\"required\":[\"path\"]}", sinty.IntentRisk.Read)
+    BackupsIntentsAdd(host, app, "backups_back_up_now", "Start a backup now. It runs in the background: follow it with backups_status.", none, sinty.IntentRisk.Undoable)
+    BackupsIntentsAdd(host, app, "backups_cancel", "Stop the backup that is running.", none, sinty.IntentRisk.Undoable)
+    BackupsIntentsAdd(host, app, "backups_restore", "Bring files or folders back from a backup (latest when snapshot is omitted). They return to where they were, or into the folder given as to. When a file is already there: keep_both (default) adds a copy, replace moves the current one to the trash, skip leaves it.", "{\"type\":\"object\",\"properties\":{\"snapshot\":{\"type\":\"string\"},\"paths\":{\"type\":\"array\",\"items\":{\"type\":\"string\"}},\"to\":{\"type\":\"string\"},\"if_exists\":{\"type\":\"string\",\"enum\":[\"keep_both\",\"replace\",\"skip\"]}},\"required\":[\"paths\"]}", sinty.IntentRisk.Undoable)
+    BackupsIntentsAdd(host, app, "backups_verify", "Check that a backup can still be read in full (latest when snapshot is omitted).", snap, sinty.IntentRisk.Read)
+    BackupsIntentsAdd(host, app, "backups_delete", "Delete one backup for good, by its exact id.", "{\"type\":\"object\",\"properties\":{\"snapshot\":{\"type\":\"string\"}},\"required\":[\"snapshot\"]}", sinty.IntentRisk.Irreversible)
+    BackupsIntentsAdd(host, app, "backups_destinations", "The disks and folders that can hold backups, and which one is in use.", none, sinty.IntentRisk.Read)
+    BackupsIntentsAdd(host, app, "backups_set_destination", "Make a disk or a folder the place backups go. Existing backups there are picked up.", "{\"type\":\"object\",\"properties\":{\"kind\":{\"type\":\"string\",\"enum\":[\"disk\",\"folder\"]},\"target\":{\"type\":\"string\"},\"name\":{\"type\":\"string\"},\"encrypted\":{\"type\":\"boolean\"}},\"required\":[\"kind\",\"target\"]}", sinty.IntentRisk.Undoable)
+}
