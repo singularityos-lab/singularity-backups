@@ -1,0 +1,71 @@
+package main
+
+import sinty.cells
+import sinty.platform
+import sinty.values
+import std.format
+
+fn newFolder() String {
+    const place = platform.MakeTemporaryFolder("backups-browser-XXXXXX") else fault { panic(fault.Message) }
+    place
+}
+
+fn put(path String, content String) void {
+    const saved = values.WriteFile(path, values.OctetsOfText(content)) else fault { panic(fault.Message) }
+    expect(saved)
+}
+
+fn listed(path String, folder String, hidden bool) cells.List<EntryItem> {
+    const items = liveEntries(path, folder, hidden) else fault { panic(fault.Message) }
+    items
+}
+
+fn named(items cells.List<EntryItem>, name String) EntryItem {
+    for item in items.Items() {
+        if item.Name() == name return item.Clone()
+    }
+    panic("missing " + name)
+}
+
+test "an empty folder has no entries" {
+    const folder = newFolder()
+    expect(listed(folder, "", true).Size() == 0)
+    expect(values.RemoveFile(folder) == 0)
+}
+
+test "a folder gives its files and folders once" {
+    const folder = newFolder()
+    put(folder + "/one.txt", "one")
+    put(folder + "/.hidden", "")
+    expect(values.MakeDirectories(folder + "/inside") == 0)
+    const seen = listed(folder, "Documents", false)
+    expect(seen.Size() == 2)
+    const file = named(seen, "one.txt")
+    expect(file.Kind() == "file")
+    expect(file.Path() == "Documents/one.txt")
+    expect(file.Size() == 3)
+    expect(file.Mtime() > 0)
+    expect(named(seen, "inside").IsDir())
+    expect(listed(folder, "", true).Size() == 3)
+    expect(named(listed(folder, "", true), ".hidden").Path() == ".hidden")
+}
+
+test "a folder longer than one read is listed whole" {
+    const folder = newFolder()
+    var index u64 = 0
+    while index < 401 {
+        put(folder + "/" + format.U64(index), "")
+        index += 1
+    }
+    expect(listed(folder, "", false).Size() == 401)
+}
+
+test "a missing folder is a fault" {
+    match liveEntries(newFolder() + "/none", "", false) {
+        Ok(items): {
+            discard items
+            expect(false)
+        }
+        Err(fault): expect(fault.Message != "")
+    }
+}

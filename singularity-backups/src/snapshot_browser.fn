@@ -324,27 +324,11 @@ struct SnapshotBrowser implements cells.Handle<SnapshotBrowser> {
     }
 
     fn ListLive(self, items cells.List<EntryItem>) Result<bool, values.Fault> {
-        const dir = platform.FileForPath(values.JoinPath([values.HomeDirectory(), self.Folder()]))
-        const got = platform.EnumerateChildren(dir, false) else fault { return .Err(fault) }
-        const enumerator = got.Clone()
+        const live = liveEntries(values.JoinPath([values.HomeDirectory(), self.Folder()]), self.Folder(), self.ShowHidden()) else fault { return .Err(fault) }
         const known = cells.TextMap<EntryItem>(fn(value EntryItem) EntryItem { value.Clone() })
-        while true {
-            const infos = enumerator.NextFiles(200)
-            if infos.IsNull() break
-            for info in infos.Items() {
-                if strings.StartsWith(info.GetName(), ".") && !self.ShowHidden() continue
-                const e = NewEntryItem()
-                e.SetName(info.GetName())
-                e.SetPath(e.Name() if self.Folder() == "" else self.Folder() + "/" + e.Name())
-                const typeValue = info.GetFileType()
-                e.SetKind("directory" if typeValue == platform.FileKind.Directory else ("symlink" if typeValue == platform.FileKind.SymbolicLink else "file"))
-                e.SetSize(values.UlongOfI64(info.GetSize()))
-                const dt = info.GetModificationDateTime()
-                e.SetMtime(dt.ToUnix() if !dt.IsNull() else 0)
-                e.GuessType()
-                known.Set(e.Name(), e.Clone())
-                items.Add(e.Clone())
-            }
+        for found in live.Items() {
+            known.Set(found.Name(), found.Clone())
+            items.Add(found.Clone())
         }
         const latest = self.LatestId()
         const excluded = engine.NewExclusions(self.App().Settings().GetStrv("exclusions"))
@@ -382,6 +366,30 @@ struct SnapshotBrowser implements cells.Handle<SnapshotBrowser> {
     fn LatestId(self) String {
         return self.LatestSnapshot()
     }
+}
+
+/// The entries a folder of the home has now; folder is its place inside the home.
+fn liveEntries(path String, folder String, hidden bool) Result<cells.List<EntryItem>, values.Fault> {
+    const items = cells.Handles<EntryItem>()
+    const enumerator = platform.EnumerateChildren(platform.FileForPath(path), false) else fault { return .Err(fault) }
+    while true {
+        const infos = enumerator.NextFiles(200)
+        if infos.Size() == 0 return .Ok(items)
+        for info in infos.Items() {
+            if strings.StartsWith(info.GetName(), ".") && !hidden continue
+            const e = NewEntryItem()
+            e.SetName(info.GetName())
+            e.SetPath(e.Name() if folder == "" else folder + "/" + e.Name())
+            const typeValue = info.GetFileType()
+            e.SetKind("directory" if typeValue == platform.FileKind.Directory else ("symlink" if typeValue == platform.FileKind.SymbolicLink else "file"))
+            e.SetSize(values.UlongOfI64(info.GetSize()))
+            const dt = info.GetModificationDateTime()
+            e.SetMtime(dt.ToUnix() if !dt.IsNull() else 0)
+            e.GuessType()
+            items.Add(e.Clone())
+        }
+    }
+    .Ok(items)
 }
 
 fn NoSnapshotBrowser() SnapshotBrowser { SnapshotBrowser { native = .None cell = cells.NullCell<snapshotBrowserData>() } }
