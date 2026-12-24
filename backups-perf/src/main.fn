@@ -63,15 +63,15 @@ fn finish(result Result<void, values.Fault>) i32 {
 
 fn main(args [String]) i32 {
     const given = cells.TextsOf(args)
-    if given.Size() == 4 && given.At(1) == "prune" {
-        return engine.RunWork(fn() i32 capture($given) { finish(prune(given.At(2), values.IntOfI64(values.ParseLong(given.At(3), 10)))) })
+    if given.Size() == 3 && given.At(0) == "prune" {
+        return engine.RunWork(fn() i32 capture($given) { finish(prune(given.At(1), values.IntOfI64(values.ParseLong(given.At(2), 10)))) })
     }
-    if given.Size() < 4 {
+    if given.Size() < 3 {
         values.PrintError("usage: backups-perf HOME REPOSITORY tree|objects [smart|keep-last]\n       backups-perf prune REPOSITORY KEEP\n")
         return 2
     }
     engine.RunWork(fn() i32 capture($given) {
-        const retention = if given.Size() > 4 { engine.RetentionModeParse(given.At(4)) } else { engine.RetentionMode.Smart }
-        finish(measure(given.At(1), given.At(2), given.At(3), retention))
+        const retention = if given.Size() > 3 { engine.RetentionModeParse(given.At(3)) } else { engine.RetentionMode.Smart }
+        finish(measure(given.At(0), given.At(1), given.At(2), retention))
     })
 }

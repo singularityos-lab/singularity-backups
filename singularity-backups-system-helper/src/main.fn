@@ -45,7 +45,7 @@ fn restore(path String) i32 {
 }
 
 fn main(args [String]) i32 {
-    if len(args) != 3 || args[1] != "restore-abroot" return fail("usage: singularity-backups-system-helper restore-abroot SNAPSHOT/tree/abroot")
-    const path = strings.Copy(args[2])
+    if len(args) != 2 || args[0] != "restore-abroot" return fail("usage: singularity-backups-system-helper restore-abroot SNAPSHOT/tree/abroot")
+    const path = strings.Copy(args[1])
     engine.RunWork(fn() i32 capture($path) { restore(path) })
 }

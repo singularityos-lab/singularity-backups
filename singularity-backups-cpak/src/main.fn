@@ -203,11 +203,11 @@ fn newCpakSource() cpakSource {
 
 fn main(args [String]) i32 {
     i18n.SetLocale("singularity-backups", i18n.ProgramLocaleDirectory())
-    const wanted = if len(args) > 1 { strings.Copy(args[1]) } else { "" }
-    const dir = if len(args) > 2 { strings.Copy(args[2]) } else { "" }
-    const plain = len(args) == 2 && wanted == "check"
-    if !plain && !(len(args) == 3 && (wanted == "backup" || wanted == "restore")) {
-        values.PrintError("usage: " + args[0] + " check | backup DIR | restore DIR\n")
+    const wanted = if len(args) > 0 { strings.Copy(args[0]) } else { "" }
+    const dir = if len(args) > 1 { strings.Copy(args[1]) } else { "" }
+    const plain = len(args) == 1 && wanted == "check"
+    if !plain && !(len(args) == 2 && (wanted == "backup" || wanted == "restore")) {
+        values.PrintError("usage: singularity-backups-cpak check | backup DIR | restore DIR\n")
         return 2
     }
     engine.RunWork(

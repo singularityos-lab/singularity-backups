@@ -369,11 +369,11 @@ fn serve(account String) i32 {
 fn main(args [String]) i32 {
     i18n.SetLocale("singularity-backups", i18n.ProgramLocaleDirectory())
     sit.SetProgramName("singularity-backups-cloud")
-    if len(args) >= 2 && args[1] == "targets" return engine.RunWork(listTargets)
-    if len(args) >= 3 && args[1] == "serve" {
-        const account = strings.Copy(args[2])
+    if len(args) >= 1 && args[0] == "targets" return engine.RunWork(listTargets)
+    if len(args) >= 2 && args[0] == "serve" {
+        const account = strings.Copy(args[1])
         return engine.RunWork(fn() i32 capture($account) { serve(account) })
     }
-    values.PrintError("usage: " + args[0] + " targets | serve ACCOUNT\n")
+    values.PrintError("usage: singularity-backups-cloud targets | serve ACCOUNT\n")
     2
 }
