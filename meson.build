@@ -166,6 +166,7 @@ else
   }
   foreach name, folder : programs
     if foundation_binaries == ''
+      run_command('foundation', 'package', 'prepare', meson.current_source_dir(), check: true)
       custom_target(name,
         output: name,
         command: [find_program('foundationc'), 'build', meson.current_source_dir() / name,
