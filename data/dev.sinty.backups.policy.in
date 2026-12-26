@@ -3,7 +3,7 @@
  "-//freedesktop//DTD PolicyKit Policy Configuration 1.0//EN"
  "http://www.freedesktop.org/standards/PolicyKit/1/policyconfig.dtd">
 <policyconfig>
-  <vendor>Singularity</vendor>
+  <vendor>Sinty</vendor>
   <action id="dev.sinty.backups.restore-system">
     <description>Restore the system configuration from a backup</description>
     <message>Authenticate to restore the system configuration from a backup</message>
