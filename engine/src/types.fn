@@ -5,6 +5,7 @@ import sinty.cells
 import sinty.platform
 import sinty.values
 import sit.gio
+import std.shared
 import std.text as strings
 
 enum EntryKind {
@@ -106,7 +107,7 @@ fn ChangeParse(text String) Change {
 }
 
 struct progressFuncData {
-    run fn(f64, String, String) void
+    run shared.Shared<fn(f64, String, String) void>
 }
 
 struct ProgressFunc implements cells.Handle<ProgressFunc> {
@@ -120,14 +121,15 @@ struct ProgressFunc implements cells.Handle<ProgressFunc> {
 
     fn Id(self) u64 { self.cell.Id() }
 
-    fn Call(self, fraction f64, phase String, item String) void { self.cell.With(fn(data progressFuncData) void capture(fraction, phase, item) { runProgressFunc(data.run, fraction, phase, item) }) }
+    fn Call(self, fraction f64, phase String, item String) void {
+        const held = cells.Read(self.cell, fn(data progressFuncData) shared.Shared<fn(f64, String, String) void> { data.run.Clone() })
+        held.With(fn(run fn(f64, String, String) void) void capture(fraction, phase, item) { run(fraction, phase, item) })
+    }
 }
 
 fn NoProgressFunc() ProgressFunc { ProgressFunc { cell = cells.NullCell<progressFuncData>() } }
 
-fn NewProgressFunc($run fn(f64, String, String) void) ProgressFunc { ProgressFunc { cell = cells.NewCell<progressFuncData>(progressFuncData { run = run }) } }
-
-fn runProgressFunc(call fn(f64, String, String) void, fraction f64, phase String, item String) void { call(fraction, phase, item) }
+fn NewProgressFunc($run fn(f64, String, String) void) ProgressFunc { ProgressFunc { cell = cells.NewCell<progressFuncData>(progressFuncData { run = shared.New<fn(f64, String, String) void>($run) }) } }
 
 struct entryData {
     path String

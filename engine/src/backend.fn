@@ -3,6 +3,7 @@ package backups.engine
 import sinty.cells
 import sinty.streams
 import sinty.values
+import std.shared
 import std.text as strings
 
 struct sourceRootData {
@@ -303,15 +304,17 @@ struct backendFactory implements cells.Handle<backendFactory> {
     fn Same(self, other backendFactory) bool { self.cell.Same(other.cell) }
 
     fn make(self, argument String) Backend {
-        cells.Read(self.cell, fn(data factoryData) Backend capture(argument) { runFactory(data.run, argument) })
+        const held = cells.Read(self.cell, fn(data factoryData) shared.Shared<fn(String) Backend> { data.run.Clone() })
+        var given Option<Backend> = .None
+        held.With(fn(run fn(String) Backend) void capture(argument, &given) { given = .Some(run(argument)) })
+        const answer = given else { panic("a call without an answer") }
+        answer
     }
 }
 
 struct factoryData {
-    run fn(String) Backend
+    run shared.Shared<fn(String) Backend>
 }
-
-fn runFactory(run fn(String) Backend, argument String) Backend { run(argument) }
 
 @threadlocal
 var backendFactories cells.Map<String, backendFactory> = cells.NullMap<String, backendFactory>()
@@ -331,7 +334,7 @@ fn ensureFactories() void {
 /// Adds an engine under a name of the system configuration.
 fn BackendRegistryRegister(name String, $make fn(String) Backend) void {
     ensureFactories()
-    factories().Set(strings.Copy(name), backendFactory { cell = cells.NewCell<factoryData>(factoryData { run = make }) })
+    factories().Set(strings.Copy(name), backendFactory { cell = cells.NewCell<factoryData>(factoryData { run = shared.New<fn(String) Backend>($make) }) })
 }
 
 /// Makes the engine that a line of the configuration names, as name or name:argument.

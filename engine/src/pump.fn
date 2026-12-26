@@ -3,6 +3,7 @@ package backups.engine
 import sinty.cells
 import sinty.streams
 import sinty.values
+import std.shared
 import std.text as strings
 
 extern c fn nativePumpOpen(
@@ -56,17 +57,16 @@ struct SealStep implements cells.Handle<SealStep> {
 
     fn Call(self, bytes u64) void {
         if self.IsNull() return
-        self.cell.With(fn(data stepData) void capture(bytes) { runStep(data.run, bytes) })
+        const held = cells.Read(self.cell, fn(data stepData) shared.Shared<fn(u64) void> { data.run.Clone() })
+        held.With(fn(run fn(u64) void) void capture(bytes) { run(bytes) })
     }
 }
 
 struct stepData {
-    run fn(u64) void
+    run shared.Shared<fn(u64) void>
 }
 
-fn runStep(run fn(u64) void, bytes u64) void { run(bytes) }
-
-fn NewSealStep($run fn(u64) void) SealStep { SealStep { cell = cells.NewCell<stepData>(stepData { run = run }) } }
+fn NewSealStep($run fn(u64) void) SealStep { SealStep { cell = cells.NewCell<stepData>(stepData { run = shared.New<fn(u64) void>($run) }) } }
 
 fn NoSealStep() SealStep { SealStep { cell = cells.NullCell<stepData>() } }
 
