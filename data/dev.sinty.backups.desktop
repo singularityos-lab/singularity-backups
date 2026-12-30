@@ -1,19 +1,29 @@
 [Desktop Entry]
 Name=Backups
+Name[es]=Copias de seguridad
+Name[it]=Backup
 Comment=Automatic, versioned backups of your files
+Comment[es]=Copias automáticas de tus archivos, con sus versiones
+Comment[it]=Backup automatici dei tuoi file, con le versioni precedenti
 Exec=singularity-backups
 Icon=dev.sinty.backups
 Terminal=false
 Type=Application
 Categories=GTK;Utility;Archiving;
 Keywords=backup;restore;time;history;snapshot;versions;copy;
+Keywords[es]=copia;restaurar;tiempo;historial;instantánea;versiones;seguridad;
+Keywords[it]=backup;ripristino;tempo;cronologia;istantanea;versioni;copia;
 StartupWMClass=dev.sinty.backups
 Actions=back-up-now;browse;
 
 [Desktop Action back-up-now]
 Name=Back Up Now
+Name[es]=Hacer copia ahora
+Name[it]=Esegui backup ora
 Exec=singularity-backups --back-up-now
 
 [Desktop Action browse]
 Name=Browse Backups
+Name[es]=Explorar copias
+Name[it]=Sfoglia i backup
 Exec=singularity-backups --browse .

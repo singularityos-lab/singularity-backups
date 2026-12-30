@@ -1,7 +1,11 @@
 [Desktop Entry]
 Type=Application
 Name=Backups Scheduler
+Name[es]=Programador de copias
+Name[it]=Pianificatore di Backup
 Comment=Runs scheduled backups in the background
+Comment[es]=Hace en segundo plano las copias programadas
+Comment[it]=Esegue in background i backup programmati
 Exec=@libexecdir@/singularity-backups-daemon --gapplication-service
 Icon=dev.sinty.backups
 NoDisplay=true

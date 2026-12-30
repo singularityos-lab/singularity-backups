@@ -1,0 +1,1189 @@
+msgid ""
+msgstr ""
+"Project-Id-Version: singularity-backups\n"
+"Language: it\n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+"Plural-Forms: nplurals=2; plural=(n != 1);\n"
+
+#, c-format
+msgid "%d Item Already Exists"
+msgid_plural "%d Items Already Exist"
+msgstr[0] "%d elemento esiste già"
+msgstr[1] "%d elementi esistono già"
+
+#, c-format
+msgid "%d backup"
+msgid_plural "%d backups"
+msgstr[0] "%d backup"
+msgstr[1] "%d backup"
+
+#, c-format
+msgid "%d backup, the oldest from %s"
+msgid_plural "%d backups, the oldest from %s"
+msgstr[0] "%d backup, il più vecchio di %s"
+msgstr[1] "%d backup, il più vecchio di %s"
+
+#, c-format
+msgid "%d file in the latest backup is damaged. Back up now to replace it."
+msgid_plural "%d files in the latest backup are damaged. Back up now to replace them."
+msgstr[0] "%d file dell'ultimo backup è danneggiato. Esegui ora un backup per sostituirlo."
+msgstr[1] "%d file dell'ultimo backup sono danneggiati. Esegui ora un backup per sostituirli."
+
+#, c-format
+msgid "%d item could not be restored"
+msgid_plural "%d items could not be restored"
+msgstr[0] "%d elemento non ripristinato"
+msgstr[1] "%d elementi non ripristinati"
+
+#, c-format
+msgid "%d minute ago"
+msgid_plural "%d minutes ago"
+msgstr[0] "%d minuto fa"
+msgstr[1] "%d minuti fa"
+
+#, c-format
+msgid "%d rule"
+msgid_plural "%d rules"
+msgstr[0] "%d regola"
+msgstr[1] "%d regole"
+
+#, c-format
+msgid "%s already exists"
+msgstr "%s esiste già"
+
+#, c-format
+msgid "%s did not answer in time"
+msgstr "%s non ha risposto in tempo"
+
+#, c-format
+msgid "%s failed"
+msgstr "%s non riuscito"
+
+#, c-format
+msgid "%s free of %s"
+msgstr "%s liberi su %s"
+
+#, c-format
+msgid "%s is a folder"
+msgstr "%s è una cartella"
+
+#, c-format
+msgid "%s is damaged in the backup"
+msgstr "%s è danneggiato nel backup"
+
+#, c-format
+msgid "%s is missing from the backups"
+msgstr "%s manca nei backup"
+
+#, c-format
+msgid "%s is not in this backup"
+msgstr "%s non è in questo backup"
+
+#, c-format
+msgid "%s, %s free"
+msgstr "%s, %s liberi"
+
+#, c-format
+msgid "%s, from the backup of %s"
+msgstr "%s, dal backup di %s"
+
+#, c-format
+msgid "%s. %s free of %s in the account."
+msgstr "%s. %s liberi di %s nell'account."
+
+#, c-format
+msgid "%s: couldn't restore some items: %s"
+msgstr "%s: impossibile ripristinare alcuni elementi: %s"
+
+#, c-format
+msgid "%u app was running, its data may be saved in the middle of a change"
+msgid_plural "%u apps were running, their data may be saved in the middle of a change"
+msgstr[0] "%u app era in esecuzione, i suoi dati potrebbero essere salvati a metà di una modifica"
+msgstr[1] "%u app erano in esecuzione, i loro dati potrebbero essere salvati a metà di una modifica"
+
+msgid "A Fixed Number"
+msgstr "Un numero fisso"
+
+msgid "A Folder in Your Home"
+msgstr "Una cartella della tua home"
+
+msgid "A backup is already running"
+msgstr "Un backup è già in corso"
+
+msgid "A folder on another disk keeps your files safe if this one fails."
+msgstr "Una cartella su un altro disco protegge i tuoi file se questo si guasta."
+
+msgid "A folder on another internal disk or partition"
+msgstr "Una cartella su un altro disco interno o partizione"
+
+msgid "A forgotten passphrase cannot be recovered. It is required to restore on a new computer."
+msgstr "Una frase segreta dimenticata non si recupera. Serve per ripristinare su un nuovo computer."
+
+msgid "A name such as node_modules matches everywhere, a path such as /Videos/Raw starts at your home folder, and * matches any text."
+msgstr "Un nome come node_modules vale ovunque, un percorso come /Videos/Raw parte dalla tua home, e * sta per qualsiasi testo."
+
+msgid "A share mounted somewhere else"
+msgstr "Una condivisione montata altrove"
+
+msgid "A shared folder on your network, once connected"
+msgstr "Una cartella condivisa della tua rete, una volta collegata"
+
+msgid "A storage service added by a backup plugin"
+msgstr "Un servizio di archiviazione aggiunto da un plugin di backup"
+
+msgid "ABRoot Configuration"
+msgstr "Configurazione di ABRoot"
+
+#, c-format
+msgid "About %s to upload"
+msgstr "Circa %s da caricare"
+
+#, c-format
+msgid "About %s to upload, but only %s is free in the account. Exclude large folders or free some space first."
+msgstr "Circa %s da caricare, ma nell'account sono liberi solo %s. Escludi cartelle grandi o libera spazio."
+
+msgid "Accounts with Files on in Settings, Online Accounts. Unchanged files upload once; interrupted uploads resume."
+msgstr "Gli account con File attivo in Impostazioni, Account online. I file invariati si caricano una volta; i caricamenti interrotti riprendono."
+
+msgid "Add"
+msgstr "Aggiungi"
+
+msgid "Add an Exclusion"
+msgstr "Aggiungi un'esclusione"
+
+msgid "Add an account in Settings, Online Accounts, and switch on Files."
+msgstr "Aggiungi un account in Impostazioni, Account online, e attiva File."
+
+msgid "Added"
+msgstr "Aggiunto"
+
+msgid "Also reinstall the apps from this backup"
+msgstr "Reinstalla anche le app di questo backup"
+
+msgid "Also restore the system configuration"
+msgstr "Ripristina anche la configurazione di sistema"
+
+msgid "An encrypted file of the backups is damaged"
+msgstr "Un file cifrato dei backup è danneggiato"
+
+msgid "An external drive that you connect from time to time"
+msgstr "Un disco esterno che colleghi ogni tanto"
+
+#, c-format
+msgid "And %d more"
+msgid_plural "And %d more"
+msgstr[0] "E %d altro"
+msgstr[1] "E altri %d"
+
+msgid "Another backup is using this disk"
+msgstr "Un altro backup sta usando questo disco"
+
+msgid "Automatic backups are off"
+msgstr "I backup automatici sono disattivati"
+
+msgid "Automatic backups wait until the computer is plugged in or charged again"
+msgstr "I backup automatici aspettano che il computer sia collegato o ricaricato"
+
+msgid "Automatic backups, restorable from any point in time"
+msgstr "Backup automatici, ripristinabili da qualsiasi momento"
+
+msgid "Automatic, versioned backups of your files"
+msgstr "Backup automatici dei tuoi file, con le versioni precedenti"
+
+msgid "Back"
+msgstr "Indietro"
+
+msgid "Back Up"
+msgstr "Esegui backup"
+
+msgid "Back Up Again"
+msgstr "Riprendi il backup"
+
+msgid "Back Up Now"
+msgstr "Esegui backup ora"
+
+msgid "Back Up to Another Service"
+msgstr "Backup su un altro servizio"
+
+msgid "Back Up to a Disk"
+msgstr "Backup su un disco"
+
+msgid "Back Up to a Folder"
+msgstr "Backup in una cartella"
+
+msgid "Back Up to a Network Share"
+msgstr "Backup su una condivisione di rete"
+
+msgid "Back Up to an Online Account"
+msgstr "Backup su un account online"
+
+msgid "Backed Up"
+msgstr "Backup eseguito"
+
+#, c-format
+msgid "Backing Up… %d%%"
+msgstr "Backup in corso… %d%%"
+
+msgid "Backup Complete"
+msgstr "Backup completato"
+
+msgid "Backup Failed"
+msgstr "Backup non riuscito"
+
+msgid "Backup Folder"
+msgstr "Cartella dei backup"
+
+msgid "Backup disk passphrase"
+msgstr "Frase segreta del disco dei backup"
+
+msgid "Backup service missing or not responding. Reinstall Backups or contact the administrator."
+msgstr "Servizio di backup assente o che non risponde. Reinstalla Backup o contatta l'amministratore."
+
+msgid "Backups"
+msgstr "Backup"
+
+msgid "Backups Cannot Start"
+msgstr "Impossibile avviare i backup"
+
+msgid "Backups are encrypted. The passphrase cannot be recovered."
+msgstr "I backup sono cifrati. La frase segreta non si può recuperare."
+
+msgid "Backups in This Account"
+msgstr "Backup in questo account"
+
+#, c-format
+msgid "Backups of %s"
+msgstr "Backup di %s"
+
+msgid "Backups on this disk may be lost when you need them. Another disk is safer."
+msgstr "I backup su questo disco potrebbero andare persi proprio quando servono. Un altro disco è più sicuro."
+
+msgid "Backups start whenever the disk is connected. A disk used only for backups works best."
+msgstr "I backup partono quando il disco viene collegato. Meglio un disco usato solo per i backup."
+
+msgid "Backups to Keep"
+msgstr "Backup da conservare"
+
+#, c-format
+msgid "Backups use %s"
+msgstr "I backup occupano %s"
+
+#, c-format
+msgid "Backups use %s, %s free"
+msgstr "I backup occupano %s, %s liberi"
+
+#, c-format
+msgid "Backups use %s, %s free in the account"
+msgstr "I backup occupano %s, %s liberi nell'account"
+
+msgid "Battery"
+msgstr "Batteria"
+
+#, c-format
+msgid "Battery below %d%%. Backups resume on power."
+msgstr "Batteria sotto il %d%%. I backup riprendono con l'alimentazione."
+
+msgid "Browse Backups"
+msgstr "Sfoglia i backup"
+
+msgid "Browse Backups (Ctrl+T)"
+msgstr "Sfoglia i backup (Ctrl+T)"
+
+msgid "Can't reach the destination"
+msgstr "Impossibile raggiungere la destinazione"
+
+#, c-format
+msgid "Can't read the backups at %s"
+msgstr "Impossibile leggere i backup in %s"
+
+msgid "Cancel"
+msgstr "Annulla"
+
+msgid "Cancelled"
+msgstr "Annullato"
+
+#, c-format
+msgid "Cannot create %s: %s"
+msgstr "Impossibile creare %s: %s"
+
+#, c-format
+msgid "Cannot finish the backup: %s"
+msgstr "Impossibile terminare il backup: %s"
+
+msgid "Cannot list the installed Flatpak apps"
+msgstr "Impossibile elencare le app Flatpak installate"
+
+#, c-format
+msgid "Cannot move %s out of the way"
+msgstr "Impossibile spostare %s"
+
+#, c-format
+msgid "Cannot read %s from the backup: %s"
+msgstr "Impossibile leggere %s dal backup: %s"
+
+#, c-format
+msgid "Cannot read %s: %s"
+msgstr "Impossibile leggere %s: %s"
+
+#, c-format
+msgid "Cannot read a file: %s"
+msgstr "Impossibile leggere un file: %s"
+
+#, c-format
+msgid "Cannot restore %s"
+msgstr "Impossibile ripristinare %s"
+
+#, c-format
+msgid "Cannot restore %s: %s"
+msgstr "Impossibile ripristinare %s: %s"
+
+#, c-format
+msgid "Cannot write %s"
+msgstr "Impossibile scrivere %s"
+
+#, c-format
+msgid "Cannot write %s: %s"
+msgstr "Impossibile scrivere %s: %s"
+
+#, c-format
+msgid "Cannot write an encrypted file: %s"
+msgstr "Impossibile scrivere un file cifrato: %s"
+
+#, c-format
+msgid "Cannot write the index %s"
+msgstr "Impossibile scrivere l'indice %s"
+
+#, c-format
+msgid "Cannot write to %s"
+msgstr "Impossibile scrivere in %s"
+
+msgid "Change Destination…"
+msgstr "Cambia destinazione…"
+
+msgid "Changed"
+msgstr "Modificato"
+
+msgid "Changes Only"
+msgstr "Solo le modifiche"
+
+msgid "Change…"
+msgstr "Cambia…"
+
+msgid "Choose a Backup Disk"
+msgstr "Scegli un disco per i backup"
+
+msgid "Choose a Backup Folder"
+msgstr "Scegli una cartella per i backup"
+
+msgid "Choose a Folder to Exclude"
+msgstr "Scegli una cartella da escludere"
+
+msgid "Choose a Network Share"
+msgstr "Scegli una condivisione di rete"
+
+msgid "Choose a Storage Service"
+msgstr "Scegli un servizio di archiviazione"
+
+msgid "Choose a backup"
+msgstr "Scegli un backup"
+
+msgid "Choose a folder inside your home folder"
+msgstr "Scegli una cartella dentro la tua home"
+
+msgid "Choose a passphrase to encrypt the backups"
+msgstr "Scegli una frase segreta per cifrare i backup"
+
+msgid "Choose an Online Account"
+msgstr "Scegli un account online"
+
+msgid "Choose the Network Share"
+msgstr "Scegli la condivisione di rete"
+
+msgid "Choose where to keep your backups first"
+msgstr "Scegli prima dove tenere i backup"
+
+msgid "Choose…"
+msgstr "Scegli…"
+
+msgid "Close"
+msgstr "Chiudi"
+
+msgid "Close Window"
+msgstr "Chiudi finestra"
+
+msgid "Connect the destination to browse your backups"
+msgstr "Collega la destinazione per sfogliare i backup"
+
+msgid "Connect to the share in Files first. Backups run while it is connected."
+msgstr "Collega prima la condivisione in File. I backup partono mentre è collegata."
+
+msgid "Contains changes"
+msgstr "Contiene modifiche"
+
+#, c-format
+msgid "Continue the backups of %s"
+msgstr "Continua i backup di %s"
+
+msgid "Continue the backups of this computer, or pick those of another computer to restore them here."
+msgstr "Continua i backup di questo computer, o scegli quelli di un altro per ripristinarli qui."
+
+#, c-format
+msgid "Continues the backups of %s"
+msgstr "Continua i backup di %s"
+
+msgid "Copies of the same file, and files you move or rename, take no extra space"
+msgstr "Le copie dello stesso file, e i file spostati o rinominati, non occupano altro spazio"
+
+msgid "Couldn't prepare the disk"
+msgstr "Impossibile preparare il disco"
+
+msgid "Current Exclusions"
+msgstr "Esclusioni attuali"
+
+msgid "Deleted after the previous backup. Restore brings back its last copy."
+msgstr "Eliminato dopo il backup precedente. Ripristina ne riporta l'ultima copia."
+
+msgid "Destination"
+msgstr "Destinazione"
+
+msgid "Details"
+msgstr "Dettagli"
+
+msgid "Disk"
+msgstr "Disco"
+
+msgid "Disk Passphrase"
+msgstr "Frase segreta del disco"
+
+msgid "Disks"
+msgstr "Dischi"
+
+msgid "Disks cannot be managed on this system"
+msgstr "Su questo sistema non si possono gestire i dischi"
+
+msgid "Edit"
+msgstr "Modifica"
+
+msgid "Empty Folder"
+msgstr "Cartella vuota"
+
+msgid "Enclosing Folder (Alt+Up)"
+msgstr "Cartella superiore (Alt+Su)"
+
+msgid "Encrypt Backups"
+msgstr "Cifra i backup"
+
+msgid "Encrypted"
+msgstr "Cifrato"
+
+msgid "Encrypted on this computer before upload"
+msgstr "Cifrati su questo computer prima del caricamento"
+
+msgid "Encrypted, locked"
+msgstr "Cifrato, bloccato"
+
+msgid "Encryption"
+msgstr "Cifratura"
+
+msgid "Encryption is not available on this system"
+msgstr "La cifratura non è disponibile su questo sistema"
+
+msgid "Erase"
+msgstr "Cancella"
+
+msgid "Erase for Backups…"
+msgstr "Cancella per i backup…"
+
+#, c-format
+msgid "Erase “%s”?"
+msgstr "Cancellare “%s”?"
+
+msgid "Erase…"
+msgstr "Cancella…"
+
+msgid "Every Day"
+msgstr "Ogni giorno"
+
+msgid "Every Hour"
+msgstr "Ogni ora"
+
+msgid "Every Week"
+msgstr "Ogni settimana"
+
+msgid "Every day"
+msgstr "Ogni giorno"
+
+msgid "Every file or folder with this name"
+msgstr "Ogni file o cartella con questo nome"
+
+msgid "Every hour"
+msgstr "Ogni ora"
+
+msgid "Every hour for a day, every day for a month, every week before that"
+msgstr "Ogni ora per un giorno, ogni giorno per un mese, prima ancora ogni settimana"
+
+msgid "Every name that matches"
+msgstr "Ogni nome che corrisponde"
+
+msgid "Every week"
+msgstr "Ogni settimana"
+
+msgid "Everything Is Backed Up"
+msgstr "Il backup comprende tutto"
+
+msgid "Everything was restored"
+msgstr "Tutto è stato ripristinato"
+
+msgid "Excluded Items"
+msgstr "Elementi esclusi"
+
+msgid "External disk"
+msgstr "Disco esterno"
+
+msgid "External disk, encrypted"
+msgstr "Disco esterno, cifrato"
+
+msgid "File"
+msgstr "File"
+
+msgid "Files are stored once and shared between backups"
+msgstr "I file si salvano una volta e sono condivisi tra i backup"
+
+#, c-format
+msgid "Finished with %d warning. Open Backups for details."
+msgid_plural "Finished with %d warnings. Open Backups for details."
+msgstr[0] "Terminato con %d avviso. Apri Backup per i dettagli."
+msgstr[1] "Terminato con %d avvisi. Apri Backup per i dettagli."
+
+msgid "First Backup"
+msgstr "Primo backup"
+
+msgid "Flatpak Apps"
+msgstr "App Flatpak"
+
+msgid "Folder"
+msgstr "Cartella"
+
+msgid "Folder deleted. Pick an earlier backup."
+msgstr "Cartella eliminata. Scegli un backup precedente."
+
+msgid "Has backups"
+msgstr "Contiene backup"
+
+msgid "Home"
+msgstr "Home"
+
+msgid "Hourly, Daily and Weekly"
+msgstr "Ogni ora, giorno e settimana"
+
+#, c-format
+msgid "In %d minute"
+msgid_plural "In %d minutes"
+msgstr[0] "Tra %d minuto"
+msgstr[1] "Tra %d minuti"
+
+msgid "Installed apps and their data, reinstalled when you restore"
+msgstr "Le app installate e i loro dati, reinstallate al ripristino"
+
+#, c-format
+msgid "Invalid name %s"
+msgstr "Nome %s non valido"
+
+msgid "Just now"
+msgstr "Proprio ora"
+
+msgid "Keep"
+msgstr "Conserva"
+
+#, c-format
+msgid "Keep Backups on “%s”?"
+msgstr "Tenere i backup su “%s”?"
+
+msgid "Keep Both"
+msgstr "Conserva entrambi"
+
+msgid "Keep both, and the restored copy gets “restored” in its name, or replace the current version. A replaced version goes to the Trash."
+msgstr "Conserva entrambi, e la copia ripristinata avrà “ripristinato” nel nome, o sostituisci la versione attuale. La versione sostituita va nel Cestino."
+
+msgid "Keeps hourly backups for a day, daily for a month, weekly before that"
+msgstr "Tiene un backup all'ora per un giorno, uno al giorno per un mese, poi uno a settimana"
+
+msgid "Keeps the latest backup"
+msgid_plural "Keeps the latest %d backups"
+msgstr[0] "Tiene l'ultimo backup"
+msgstr[1] "Tiene gli ultimi %d backup"
+
+#, c-format
+msgid "Latest backup: %s"
+msgstr "Ultimo backup: %s"
+
+msgid "Low Battery Level"
+msgstr "Livello di batteria scarica"
+
+msgid "Modified"
+msgstr "Modificato"
+
+#, c-format
+msgid "Modified %s"
+msgstr "Modificato %s"
+
+msgid "More Restore Options"
+msgstr "Altre opzioni di ripristino"
+
+msgid "Must be erased before it can hold backups"
+msgstr "Va cancellato prima di poter contenere backup"
+
+msgid "Name"
+msgstr "Nome"
+
+msgid "Name or Pattern"
+msgstr "Nome o modello"
+
+msgid "Network Shares"
+msgstr "Condivisioni di rete"
+
+msgid "Never"
+msgstr "Mai"
+
+msgid "Newer (Page Down)"
+msgstr "Più recente (Pag giù)"
+
+msgid "Next Backup"
+msgstr "Prossimo backup"
+
+#, c-format
+msgid "Next backup: %s"
+msgstr "Prossimo backup: %s"
+
+msgid "No Changes"
+msgstr "Nessuna modifica"
+
+msgid "No Disks Found"
+msgstr "Nessun disco trovato"
+
+msgid "No Network Shares Connected"
+msgstr "Nessuna condivisione di rete collegata"
+
+msgid "No Online Accounts With Files"
+msgstr "Nessun account online con file"
+
+msgid "No Services Available"
+msgstr "Nessun servizio disponibile"
+
+msgid "No backups yet"
+msgstr "Ancora nessun backup"
+
+msgid "No external disk."
+msgstr "Nessun disco esterno."
+
+msgid "No folder chosen yet"
+msgstr "Nessuna cartella scelta"
+
+msgid "No locations from backup plugins."
+msgstr "Nessuna posizione dai plugin di backup."
+
+msgid "Not available on this system"
+msgstr "Non disponibile su questo sistema"
+
+msgid "Not enough memory to unlock the backups"
+msgstr "Memoria insufficiente per sbloccare i backup"
+
+msgid "Not found"
+msgstr "Non trovato"
+
+msgid "Not in This Backup"
+msgstr "Non in questo backup"
+
+msgid "Not in Your Home Now"
+msgstr "Non più nella tua home"
+
+msgid "Not supported by the destination"
+msgstr "Non supportato dalla destinazione"
+
+msgid "Nothing in this folder changed in this backup."
+msgstr "In questo backup non è cambiato nulla nella cartella."
+
+msgid "Nothing is excluded"
+msgstr "Nulla è escluso"
+
+msgid "Now"
+msgstr "Adesso"
+
+msgid "OK"
+msgstr "OK"
+
+msgid "Older (Page Up)"
+msgstr "Più vecchio (Pag su)"
+
+msgid "Online Accounts"
+msgstr "Account online"
+
+msgid "Online account"
+msgstr "Account online"
+
+msgid "Online account, encrypted"
+msgstr "Account online, cifrato"
+
+msgid "Online account, not encrypted"
+msgstr "Account online, non cifrato"
+
+msgid "Only When I Ask"
+msgstr "Solo quando lo chiedo"
+
+msgid "Only files in your home folder are backed up"
+msgstr "Il backup comprende solo i file della tua home"
+
+msgid "Only files that changed since the last backup are uploaded"
+msgstr "Si caricano solo i file cambiati dall'ultimo backup"
+
+msgid "Only the latest backups, up to the number below"
+msgstr "Solo gli ultimi backup, fino al numero qui sotto"
+
+msgid "Only when you ask"
+msgstr "Solo quando lo chiedi"
+
+msgid "Open Backups"
+msgstr "Apri Backup"
+
+msgid "Open Settings"
+msgstr "Apri Impostazioni"
+
+msgid "Open the share in Files, or choose its folder below."
+msgstr "Apri la condivisione in File, o scegline la cartella qui sotto."
+
+msgid "Other Folder"
+msgstr "Altra cartella"
+
+msgid "Passphrase"
+msgstr "Frase segreta"
+
+msgid "Passphrase of These Backups"
+msgstr "Frase segreta di questi backup"
+
+msgid "Pause on Low Battery"
+msgstr "Pausa con batteria scarica"
+
+msgid "Paused, Battery Low"
+msgstr "In pausa, batteria scarica"
+
+msgid "Percent of charge under which automatic backups pause"
+msgstr "Percentuale di carica sotto cui i backup automatici si fermano"
+
+msgid "Permanently erases the disk for backups."
+msgstr "Cancella per sempre il disco, per usarlo con i backup."
+
+msgid "Personal Files"
+msgstr "File personali"
+
+msgid "Pick a folder to leave out, such as a large downloads folder"
+msgstr "Scegli una cartella da lasciare fuori, per esempio dei download pesanti"
+
+msgid "Preparing Backup…"
+msgstr "Preparazione del backup…"
+
+msgid "Protect the disk with a passphrase"
+msgstr "Proteggi il disco con una frase segreta"
+
+msgid "Quick Look"
+msgstr "Anteprima rapida"
+
+msgid "Quit"
+msgstr "Esci"
+
+msgid "Read every file of the latest backup and compare it with its checksum"
+msgstr "Legge ogni file dell'ultimo backup e lo confronta con il suo checksum"
+
+msgid "Ready to Back Up"
+msgstr "Pronto per il backup"
+
+msgid "Removed"
+msgstr "Rimossa"
+
+msgid "Repeat Passphrase"
+msgstr "Ripeti la frase segreta"
+
+msgid "Replace"
+msgstr "Sostituisci"
+
+msgid "Restore"
+msgstr "Ripristina"
+
+msgid "Restore Defaults"
+msgstr "Ripristina valori predefiniti"
+
+msgid "Restore Everything"
+msgstr "Ripristina tutto"
+
+msgid "Restore Everything From This Backup…"
+msgstr "Ripristina tutto da questo backup…"
+
+msgid "Restore Everything?"
+msgstr "Ripristinare tutto?"
+
+msgid "Restore Here"
+msgstr "Ripristina qui"
+
+msgid "Restore To"
+msgstr "Ripristina in"
+
+msgid "Restore To…"
+msgstr "Ripristina in…"
+
+msgid "Restore them on this computer, then keep backing up into them"
+msgstr "Ripristinali su questo computer, poi continua a salvarci i backup"
+
+#, c-format
+msgid "Restored %d item"
+msgid_plural "Restored %d items"
+msgstr[0] "%d elemento ripristinato"
+msgstr[1] "%d elementi ripristinati"
+
+#, c-format
+msgid "Restored “%s”"
+msgstr "“%s” ripristinato"
+
+#, c-format
+msgid "Restores every home file to %s. Newer files stay."
+msgstr "Riporta ogni file della home a %s. I file più recenti restano."
+
+msgid "Restoring the system configuration is not available on this system"
+msgstr "Il ripristino della configurazione di sistema non è disponibile su questo sistema"
+
+msgid "Restoring…"
+msgstr "Ripristino…"
+
+msgid "Schedule"
+msgstr "Programmazione"
+
+msgid "Services"
+msgstr "Servizi"
+
+msgid "Services added by installed backup plugins. Unchanged files are uploaded only once."
+msgstr "Servizi aggiunti dai plugin di backup installati. I file invariati si caricano una volta sola."
+
+msgid "Set up backups first to browse them"
+msgstr "Configura prima i backup per sfogliarli"
+
+msgid "Settings"
+msgstr "Impostazioni"
+
+msgid "Show in Files"
+msgstr "Mostra in File"
+
+msgid "Show only what changed in this backup"
+msgstr "Mostra solo ciò che è cambiato in questo backup"
+
+msgid "Sign in to the account again"
+msgstr "Accedi di nuovo all'account"
+
+msgid "Sign in to the account again in Settings, Online Accounts"
+msgstr "Accedi di nuovo all'account in Impostazioni, Account online"
+
+msgid "Size"
+msgstr "Dimensione"
+
+#, c-format
+msgid "Skipped %s: %s"
+msgstr "%s saltato: %s"
+
+#, c-format
+msgid "Skipped %s: the folder is missing"
+msgstr "%s saltata: la cartella non esiste"
+
+#, c-format
+msgid "Skipped a folder the plugin named incorrectly: %s"
+msgstr "Saltata una cartella indicata male dal plugin: %s"
+
+msgid "Skipped items. Everything else is backed up."
+msgstr "Elementi saltati. Tutto il resto è nel backup."
+
+#, c-format
+msgid "Some apps could not be reinstalled: %s"
+msgstr "Alcune app non sono state reinstallate: %s"
+
+msgid "Space"
+msgstr "Spazio"
+
+msgid "Start Backups"
+msgstr "Avvia i backup"
+
+#, c-format
+msgid "Start new backups for %s"
+msgstr "Inizia nuovi backup per %s"
+
+msgid "Stop"
+msgstr "Ferma"
+
+msgid "Storage service, encrypted"
+msgstr "Servizio di archiviazione, cifrato"
+
+msgid "Storage service, not encrypted"
+msgstr "Servizio di archiviazione, non cifrato"
+
+msgid "Store Identical Files Once"
+msgstr "Salva una volta i file identici"
+
+#, c-format
+msgid "The account cannot be read: %s"
+msgstr "Impossibile leggere l'account: %s"
+
+#, c-format
+msgid "The backup %s does not exist"
+msgstr "Il backup %s non esiste"
+
+#, c-format
+msgid "The backup destination plugin failed: %s"
+msgstr "Errore del plugin della destinazione: %s"
+
+msgid "The backup destination plugin speaks a different protocol"
+msgstr "Il plugin della destinazione usa un protocollo diverso"
+
+msgid "The backup destination plugin stopped"
+msgstr "Il plugin della destinazione si è fermato"
+
+msgid "The backup destination stopped answering"
+msgstr "La destinazione dei backup ha smesso di rispondere"
+
+#, c-format
+msgid "The backup destination “%s” is not installed"
+msgstr "La destinazione “%s” non è installata"
+
+msgid "The backup disk could not be unlocked"
+msgstr "Impossibile sbloccare il disco dei backup"
+
+msgid "The backup disk has no file system"
+msgstr "Il disco dei backup non ha un file system"
+
+msgid "The backup disk is locked"
+msgstr "Il disco dei backup è bloccato"
+
+msgid "The backup disk is not connected"
+msgstr "Il disco dei backup non è collegato"
+
+#, c-format
+msgid "The backup engine %s is not available on this system"
+msgstr "Il motore di backup %s non è disponibile su questo sistema"
+
+#, c-format
+msgid "The backup engine %s is not installed"
+msgstr "Il motore di backup %s non è installato"
+
+msgid "The backup engine failed"
+msgstr "Il motore di backup non è riuscito"
+
+msgid "The backup engine returned no data"
+msgstr "Il motore di backup non ha restituito dati"
+
+#, c-format
+msgid "The backup index %s is damaged"
+msgstr "L'indice dei backup %s è danneggiato"
+
+msgid "The backup index has an unknown content id"
+msgstr "L'indice dei backup contiene un identificativo sconosciuto"
+
+msgid "The backup was cancelled"
+msgstr "Il backup è stato annullato"
+
+msgid "The destination is full"
+msgstr "La destinazione è piena"
+
+msgid "The destination is not available"
+msgstr "La destinazione non è disponibile"
+
+msgid "The destination reported an error"
+msgstr "La destinazione ha segnalato un errore"
+
+#, c-format
+msgid "The disk could not be erased: %s"
+msgstr "Impossibile cancellare il disco: %s"
+
+msgid "The disk is no longer connected"
+msgstr "Il disco non è più collegato"
+
+msgid "The encryption settings of the backups are damaged"
+msgstr "Le impostazioni di cifratura dei backup sono danneggiate"
+
+msgid "The files of an account in Settings, Online Accounts"
+msgstr "I file di un account in Impostazioni, Account online"
+
+#, c-format
+msgid "The folder %s is not in this backup"
+msgstr "La cartella %s non è in questo backup"
+
+#, c-format
+msgid "The folder “%s” is not available"
+msgstr "La cartella “%s” non è disponibile"
+
+#, c-format
+msgid "The latest backup finished with %d warning"
+msgid_plural "The latest backup finished with %d warnings"
+msgstr[0] "L'ultimo backup è terminato con %d avviso"
+msgstr[1] "L'ultimo backup è terminato con %d avvisi"
+
+#, c-format
+msgid "The latest backup is intact: %s file checked"
+msgid_plural "The latest backup is intact: %s files checked"
+msgstr[0] "L'ultimo backup è integro: %s file controllato"
+msgstr[1] "L'ultimo backup è integro: %s file controllati"
+
+#, c-format
+msgid "The network share “%s” is not connected"
+msgstr "La condivisione di rete “%s” non è collegata"
+
+msgid "The oldest are deleted first, also when the disk gets full"
+msgstr "Si eliminano prima i più vecchi, anche quando il disco si riempie"
+
+msgid "The online account is no longer available"
+msgstr "L'account online non è più disponibile"
+
+#, c-format
+msgid "The online account “%s” is not connected"
+msgstr "L'account online “%s” non è collegato"
+
+msgid "The online accounts service is not running"
+msgstr "Il servizio degli account online non è in esecuzione"
+
+msgid "The passphrase is not correct"
+msgstr "La frase segreta non è corretta"
+
+msgid "The passphrases do not match"
+msgstr "Le frasi segrete non coincidono"
+
+msgid "The plugin cannot run on this system"
+msgstr "Il plugin non può funzionare su questo sistema"
+
+#, c-format
+msgid "The system configuration was not restored: %s"
+msgstr "La configurazione di sistema non è stata ripristinata: %s"
+
+msgid "The system packages and settings managed by ABRoot"
+msgstr "I pacchetti di sistema e le impostazioni gestiti da ABRoot"
+
+msgid "The whole home folder, caches included."
+msgstr "Tutta la home, cache comprese."
+
+msgid "There are no backups yet"
+msgstr "Non ci sono ancora backup"
+
+msgid "There was nothing in this folder."
+msgstr "In questa cartella non c'era nulla."
+
+msgid "These backups are encrypted in a way this version of Backups cannot read"
+msgstr "Questi backup sono cifrati in un modo che questa versione di Backup non sa leggere"
+
+msgid "These backups are encrypted. Enter the passphrase to use them."
+msgstr "Questi backup sono cifrati. Inserisci la frase segreta per usarli."
+
+msgid "These backups are encrypted. Enter their passphrase to use them."
+msgstr "Questi backup sono cifrati. Inserisci la loro frase segreta per usarli."
+
+msgid "These backups were made by a newer version of Backups"
+msgstr "Questi backup sono stati creati da una versione più recente di Backup"
+
+msgid "These backups were made without encryption"
+msgstr "Questi backup sono stati creati senza cifratura"
+
+msgid "These files and folders are never backed up. Caches and temporary files are excluded to save space."
+msgstr "Questi file e cartelle restano fuori dai backup. Cache e file temporanei sono esclusi per risparmiare spazio."
+
+msgid "This Computer"
+msgstr "Questo computer"
+
+msgid "This file is not in any backup yet"
+msgstr "Questo file non è ancora in nessun backup"
+
+msgid "This folder in your home"
+msgstr "Questa cartella della tua home"
+
+msgid "This folder was not backed up at this time."
+msgstr "Il backup di questa data non comprende questa cartella."
+
+msgid "This location cannot link unchanged files, so every backup is a full copy"
+msgstr "Questa posizione non può collegare i file invariati, quindi ogni backup è una copia completa"
+
+msgid "This path, wherever it appears"
+msgstr "Questo percorso, ovunque compaia"
+
+msgid "Today (Now)"
+msgstr "Oggi (adesso)"
+
+#, c-format
+msgid "Today, %s"
+msgstr "Oggi, %s"
+
+#, c-format
+msgid "Tomorrow, %s"
+msgstr "Domani, %s"
+
+msgid "Try Again"
+msgstr "Riprova"
+
+msgid "Unknown destination"
+msgstr "Destinazione sconosciuta"
+
+msgid "Use Anyway"
+msgstr "Usa comunque"
+
+msgid "Use at least 8 characters"
+msgstr "Usa almeno 8 caratteri"
+
+msgid "Verify"
+msgstr "Verifica"
+
+msgid "Verify Backups"
+msgstr "Verifica i backup"
+
+#, c-format
+msgid "Verifying… %d%%"
+msgstr "Verifica in corso… %d%%"
+
+msgid "Wait for the current backup to finish"
+msgstr "Aspetta la fine del backup in corso"
+
+msgid "Waiting for the Destination"
+msgstr "In attesa della destinazione"
+
+#, c-format
+msgid "Waiting for “%s”."
+msgstr "In attesa di “%s”."
+
+msgid "Warnings of the Latest Backup"
+msgstr "Avvisi dell'ultimo backup"
+
+msgid "What to Back Up"
+msgstr "Cosa salvare"
+
+msgid "Without the passphrase, the backups are unreadable."
+msgstr "Senza la frase segreta i backup sono illeggibili."
+
+#, c-format
+msgid "Yesterday, %s"
+msgstr "Ieri, %s"
+
+msgid "You can change these later in Settings."
+msgstr "Potrai cambiarli in seguito in Impostazioni."
+
+#, c-format
+msgid "Your files are backed up to %s"
+msgstr "Il backup dei tuoi file è in %s"
+
+msgid "Your home folder, with documents, pictures, settings and app data"
+msgstr "La tua home, con documenti, immagini, impostazioni e dati delle app"
+
+msgid "cpak is not installed"
+msgstr "cpak non è installato"
+
+msgid "cpak is not installed, so the apps cannot be reinstalled"
+msgstr "cpak non è installato, quindi le app non si possono reinstallare"
+
+msgid "replaced"
+msgstr "sostituito"
+
+msgid "restored"
+msgstr "ripristinato"
+
+#, c-format
+msgid "“%s” Already Exists"
+msgstr "“%s” esiste già"
