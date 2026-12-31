@@ -1187,3 +1187,36 @@ msgstr "restaurado"
 #, c-format
 msgid "“%s” Already Exists"
 msgstr "«%s» ya existe"
+
+#, c-format
+msgid "Backing Up, %d%%"
+msgstr "Copiando, %d%%"
+
+msgid "Ready"
+msgstr "Listo"
+
+msgid "Set Up Backups"
+msgstr "Configurar las copias de seguridad"
+
+msgid "Restoring"
+msgstr "Restaurando"
+
+msgid "Choose a disk or folder to start"
+msgstr "Elige un disco o una carpeta para empezar"
+
+#, c-format
+msgid "Waiting for “%s”"
+msgstr "Esperando «%s»"
+
+msgid "Continues when the computer is plugged in"
+msgstr "Continúa cuando el equipo esté enchufado"
+
+msgid "Waiting"
+msgstr "En espera"
+
+msgid "Not Set Up"
+msgstr "Sin configurar"
+
+#, c-format
+msgid "Verifying, %d%%"
+msgstr "Verificando, %d%%"
